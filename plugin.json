@@ -1,0 +1,7 @@
+{
+  "name": "gstack",
+  "displayName": "gstack",
+  "description": "Lean cross-model orchestration plugin for T3 Code: One Lead dispatching typed subagents via native worktrees, zero-dep T3C-token visual annotation, and subtract-first retrospectives.",
+  "version": "0.1.0",
+  "repository": "https://github.com/D-Rekk/gstack"
+}
