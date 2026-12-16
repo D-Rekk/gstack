@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { buildHtml, extractHtmlParts, parseArgs } from '../bin/gstack-annotate.ts'
-import { detectToolError, digestTranscript } from '../bin/gstack-digest.ts'
+import {
+  detectToolError,
+  digestTranscript,
+  discoverLatestTranscript,
+  listTranscripts,
+} from '../bin/gstack-digest.ts'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const EXPECTED_SKILLS = [
@@ -97,6 +102,9 @@ test('templates/models.json defines valid role schema with zero legacy models.md
     assert.equal(typeof entry.model, 'string', `Missing model for ${roleName}`)
     assert.ok(entry.model.length > 0, `Empty model for ${roleName}`)
     assert.ok(entry.options && typeof entry.options === 'object' && !Array.isArray(entry.options), `Expected options object for ${roleName}`)
+    if (entry.providerInstanceId === 'antigravity') {
+      assert.equal('reasoningEffort' in entry.options, false, `Unexpected reasoningEffort option on antigravity role ${roleName}; use thought_level`)
+    }
   }
 
   for (const singleRole of ['lead', 'investigator', 'uiArchitect', 'builder', 'visualCritic', 'auditor']) {
@@ -282,5 +290,51 @@ test('gstack-digest detects structured ERROR / exit_code and avoids clean-delega
     assert.deepEqual(digest.frictionReasons, ['compactions=1', 'toolErrors=3', 'threadRetries=4'])
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('gstack-digest discovers latest completed session while skipping active, with --include-active and --exclude', () => {
+  const fakeHome = mkdtempSync(join(tmpdir(), 'gstack-discover-'))
+  try {
+    const base = join(fakeHome, '.t3/userdata/providers/antigravity/profile1/antigravity-acp/brain')
+    const activeDir = join(base, 'conv-active/.system_generated/logs')
+    const completedDir = join(base, 'conv-completed/.system_generated/logs')
+    mkdirSync(activeDir, { recursive: true })
+    mkdirSync(completedDir, { recursive: true })
+
+    const activePath = join(activeDir, 'transcript.jsonl')
+    const completedPath = join(completedDir, 'transcript.jsonl')
+    writeFileSync(
+      activePath,
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        step_index: 1,
+        tool_calls: [{ name: 'run_command', args: { CommandLine: 'gstack-digest --json' } }],
+      }) + '\n',
+    )
+    writeFileSync(
+      completedPath,
+      JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 1, content: 'Done with gstack-digest.' }) + '\n',
+    )
+
+    const nowMs = Date.now()
+    const oldDate = new Date(nowMs - 120_000)
+    const freshDate = new Date(nowMs - 2_000)
+    utimesSync(completedPath, oldDate, oldDate)
+    utimesSync(activePath, freshDate, freshDate)
+
+    const listed = listTranscripts(fakeHome, { nowMs })
+    assert.equal(listed.length, 2)
+    assert.equal(listed[0]?.id, 'conv-active')
+    assert.equal(listed[0]?.active, true)
+    assert.equal(listed[1]?.id, 'conv-completed')
+    assert.equal(listed[1]?.active, false)
+
+    assert.equal(discoverLatestTranscript(fakeHome, { nowMs }), completedPath)
+    assert.equal(discoverLatestTranscript(fakeHome, { includeActive: true, nowMs }), activePath)
+    assert.equal(discoverLatestTranscript(fakeHome, { exclude: ['conv-completed'], nowMs }), activePath)
+    assert.equal(discoverLatestTranscript(fakeHome, { exclude: ['conv-active', 'conv-completed'], nowMs }), null)
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true })
   }
 })

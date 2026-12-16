@@ -13,13 +13,15 @@ usage() {
 Usage: ./install.sh [--target <t3c-agy-config-dir>] [--check] [--uninstall]
 
 Installs gstack exclusively into T3 Code's Antigravity provider plugin directory
-(keeping global ~/.gemini/config/plugins untouched), links native TypeScript CLI
-helpers into ~/.local/bin, and seeds + validates ~/.config/gstack/models.json.
+(keeping global ~/.gemini/config/plugins untouched and copying plugin files so
+symlinked workspace boundaries never block SKILL.md reads), links native
+TypeScript CLI helpers into ~/.local/bin, and seeds + validates
+~/.config/gstack/models.json.
 
 Options:
   --target <dir>  Explicit T3 Code Antigravity config directory
-  --check         Verify symlinks, plugin isolation, Node >= 22.18, PATH, and models.json schema
-  --uninstall     Remove plugin and CLI symlinks (preserves ~/.config/gstack/models.json)
+  --check         Verify plugin install, isolation, Node >= 22.18, PATH, and models.json schema
+  --uninstall     Remove installed plugin files and CLI symlinks (preserves ~/.config/gstack/models.json)
   -h, --help      Show this help message
 EOF
 }
@@ -101,6 +103,10 @@ validate_models_json() {
         console.error("Expected options object for roles." + name + " in " + file);
         process.exit(1);
       }
+      if (entry.providerInstanceId === "antigravity" && Object.prototype.hasOwnProperty.call(entry.options, "reasoningEffort")) {
+        console.error("Invalid option \"reasoningEffort\" for antigravity role roles." + name + " in " + file + "; use \"thought_level\".");
+        process.exit(1);
+      }
     };
     for (const r of ["lead", "investigator", "uiArchitect", "builder", "visualCritic", "auditor"]) {
       checkEntry(cfg.roles[r], r);
@@ -154,12 +160,30 @@ if [[ ${#TARGETS[@]} -eq 0 ]]; then
   exit 1
 fi
 
+sync_plugin_dir() {
+  local dest="$1"
+  [[ "$dest" == */plugins/gstack ]] || {
+    echo "Refusing unexpected plugin destination: $dest" >&2
+    exit 1
+  }
+  if [[ -L "$dest" ]]; then
+    rm -f "$dest"
+  elif [[ -d "$dest" ]]; then
+    rm -rf "$dest"
+  fi
+  mkdir -p "$dest"
+  cp -R "$REPO_DIR/plugin.json" "$REPO_DIR/rules" "$REPO_DIR/skills" "$REPO_DIR/templates" "$dest/"
+}
+
 if [[ "$UNINSTALL" -eq 1 ]]; then
   for cfg in "${TARGETS[@]}"; do
     dest="$cfg/plugins/gstack"
     if [[ -L "$dest" ]]; then
       rm -f "$dest"
       echo "Removed plugin symlink: $dest"
+    elif [[ -d "$dest" && -f "$dest/plugin.json" ]]; then
+      rm -rf "$dest"
+      echo "Removed plugin dir: $dest"
     fi
   done
   for bin in gstack-annotate gstack-digest; do
@@ -168,7 +192,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
       echo "Removed CLI symlink: $LOCAL_BIN/$bin"
     fi
   done
-  echo "Uninstalled gstack links (preserved $CONFIG_DIR/models.json)."
+  echo "Uninstalled gstack files and links (preserved $CONFIG_DIR/models.json)."
   exit 0
 fi
 
@@ -178,10 +202,13 @@ if [[ "$CHECK_ONLY" -eq 1 ]]; then
   failures=0
   for cfg in "${TARGETS[@]}"; do
     dest="$cfg/plugins/gstack"
-    if [[ -L "$dest" && -e "$dest/plugin.json" ]]; then
-      echo "OK plugin symlink: $dest -> $(readlink "$dest")"
+    if [[ -L "$dest" ]]; then
+      echo "LEGACY plugin symlink (re-run ./install.sh to sync non-symlinked copy): $dest" >&2
+      failures=$((failures + 1))
+    elif [[ -d "$dest" && -f "$dest/plugin.json" && -f "$dest/rules/AGENTS.md" && -d "$dest/skills" ]]; then
+      echo "OK plugin install: $dest"
     else
-      echo "MISSING plugin symlink: $dest" >&2
+      echo "MISSING plugin install: $dest" >&2
       failures=$((failures + 1))
     fi
   done
@@ -219,8 +246,8 @@ chmod +x "$REPO_DIR/bin/gstack-annotate.ts" "$REPO_DIR/bin/gstack-digest.ts" "$R
 for cfg in "${TARGETS[@]}"; do
   mkdir -p "$cfg/plugins"
   dest="$cfg/plugins/gstack"
-  ln -sfn "$REPO_DIR" "$dest"
-  echo "Linked plugin: $dest -> $REPO_DIR"
+  sync_plugin_dir "$dest"
+  echo "Synced plugin: $dest <- $REPO_DIR"
 done
 
 mkdir -p "$LOCAL_BIN"

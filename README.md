@@ -8,7 +8,7 @@ Lean, zero-dependency cross-model orchestration plugin for **T3 Code** built aro
 - **Single-source model config (`~/.config/gstack/models.json`):** Rules and skills are strictly role-based (`lead`, `investigator`, `uiArchitect`, `builder`, `visualCritic`, `reviewer`, `auditor`), reading every provider, model ID, option, and fallback rule from `~/.config/gstack/models.json`.
 - **Native worktree isolation:** Parallel or isolated coding tracks run directly via `delegate_task` with `isolation: "worktree"`—no external wrapper daemons or filesystem shims.
 - **Zero npm dependencies, native TypeScript:** Written in strict erasable TypeScript (`bin/*.ts`) executed natively on Node `>= 22.18` with zero build step.
-- **T3 Code-only isolation:** `./install.sh` links the plugin exclusively into your T3 Code provider profile (`$HOME/.t3/userdata/providers/*/config/plugins/gstack`), keeping global Antigravity App plugins untouched.
+- **T3 Code-only isolation:** `./install.sh` copies plugin files exclusively into your T3 Code provider profile (`$HOME/.t3/userdata/providers/*/config/plugins/gstack`), keeping global Antigravity App plugins untouched and avoiding symlink path-boundary issues.
 
 ## Four-Tier Execution Ladder
 
@@ -47,15 +47,15 @@ cd ~/Code/gstack
 ```
 
 What `./install.sh` does (macOS & Linux):
-1. Checks Node `>= 22.18.0` and links this directory into your T3 Code provider `plugins/gstack` folder(s).
+1. Checks Node `>= 22.18.0` and syncs plugin files (`plugin.json`, `rules/`, `skills/`, `templates/`) into your T3 Code provider `plugins/gstack` folder(s). Re-run `./install.sh` after pulling plugin updates.
 2. Links `gstack-annotate` and `gstack-digest` into `~/.local/bin/` (warning if missing from `$PATH`).
 3. Seeds `~/.config/gstack/models.json` from the example `templates/models.json` starter roster if missing and validates its schema.
 
 Because `templates/models.json` ships sample provider/model IDs, run `gstack-setup` in T3 Code after installing to probe your host's live `orchestrator_capabilities` and bind each role in `~/.config/gstack/models.json` to enabled models.
 
 Useful flags:
-- `./install.sh --check` — verify plugin symlinks, isolation, CLI helpers, `$PATH`, and `models.json` schema.
-- `./install.sh --uninstall` — remove symlinks cleanly while preserving `~/.config/gstack/models.json`.
+- `./install.sh --check` — verify plugin install, isolation, CLI helpers, `$PATH`, and `models.json` schema.
+- `./install.sh --uninstall` — remove installed plugin files and CLI symlinks cleanly while preserving `~/.config/gstack/models.json`.
 
 ## Test
 

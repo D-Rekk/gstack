@@ -14,7 +14,7 @@ Turn concluded sessions—especially high-friction ones—into up to 5 concrete,
 
 ## 1. Collect Deterministic Evidence First
 
-1. Run `gstack-digest` (defaults to the latest T3C `transcript.jsonl`, or pass `<path>`):
+1. Run `gstack-digest` (defaults to the latest completed T3C `transcript.jsonl`, skipping active in-progress sessions automatically; use `--list` to inspect recent transcripts, `<path>` for an explicit file, `--exclude <id>`, or `--include-active` for the live session):
    `gstack-digest --json`
 2. If child delegate threads (`delegate_task` / `t3_thread_send`) drove part of the friction, inspect their compact activity via `t3_thread_read`.
 3. Only read targeted `step_index` slices of `transcript.jsonl` / `transcript_full.jsonl` around `errorSteps`—never load multi-megabyte logs whole.

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,6 +12,20 @@ export interface ToolCount {
 export interface ErrorStep {
   step: number
   snippet: string
+}
+
+export interface TranscriptCandidate {
+  id: string
+  path: string
+  mtimeMs: number
+  active: boolean
+}
+
+export interface DiscoverOptions {
+  includeActive?: boolean
+  exclude?: readonly string[]
+  activeWindowMs?: number
+  nowMs?: number
 }
 
 export interface TranscriptDigest {
@@ -51,39 +65,97 @@ interface RawTranscriptEntry {
 }
 
 function printHelp(): void {
-  console.log(`Usage: gstack-digest [transcript.jsonl] [--json] [-h|--help]
+  console.log(`Usage: gstack-digest [transcript.jsonl] [options]
 
 Compute zero-LLM telemetry counts over a T3 Code / Antigravity transcript.jsonl
 file (steps, compactions, tool errors, delegate calls, token counts, and friction flags).
 
-If no path is passed, discovers the newest transcript.jsonl under:
+Options:
+  --list             List the 10 most recent transcripts as JSON and exit
+  --exclude <id>     Exclude transcripts matching conversation ID or path (repeatable)
+  --include-active   Include currently active in-progress sessions during discovery
+  --json             Emit JSON output (default)
+  -h, --help         Show this help message
+
+If no path is passed, discovers the newest completed transcript (skipping active
+sessions within 15s of modification unless only active sessions exist) under:
   $HOME/.t3/userdata/providers/antigravity/*/antigravity-acp/brain/*/
   $HOME/.gemini/antigravity/brain/*/
   $HOME/.gemini/antigravity-cli/brain/*/`)
 }
 
-export function discoverLatestTranscript(homeDir: string = homedir()): string | null {
+function isRunningSelfToolCall(filePath: string): boolean {
+  let fd: number | null = null
+  try {
+    const size = statSync(filePath).size
+    if (size === 0) return false
+    const bytes = Math.min(size, 4096)
+    const buf = Buffer.alloc(bytes)
+    fd = openSync(filePath, 'r')
+    readSync(fd, buf, 0, bytes, size - bytes)
+    const tail = buf.toString('utf8').trimEnd()
+    const lastNl = tail.lastIndexOf('\n')
+    const lastLine = lastNl >= 0 ? tail.slice(lastNl + 1).trim() : tail.trim()
+    if (!lastLine.startsWith('{')) return false
+    const parsed = JSON.parse(lastLine) as RawTranscriptEntry
+    return (
+      parsed.type === 'PLANNER_RESPONSE' &&
+      Array.isArray(parsed.tool_calls) &&
+      JSON.stringify(parsed.tool_calls).includes('gstack-digest')
+    )
+  } catch {
+    return false
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd)
+      } catch {}
+    }
+  }
+}
+
+export function listTranscripts(homeDir: string = homedir(), opts: DiscoverOptions = {}): TranscriptCandidate[] {
   const roots = [
     join(homeDir, '.t3/userdata/providers/antigravity'),
     join(homeDir, '.gemini/antigravity/brain'),
     join(homeDir, '.gemini/antigravity-cli/brain'),
   ]
-  const candidates: Array<{ path: string; mtimeMs: number }> = []
+  const raw: Array<{ id: string; path: string; mtimeMs: number }> = []
 
   for (const root of roots) {
     if (!existsSync(root)) continue
     if (root.endsWith('/antigravity')) {
       for (const entry of safeReadDir(root)) {
         const brainDir = join(root, entry, 'antigravity-acp/brain')
-        collectBrainTranscripts(brainDir, candidates)
+        collectBrainTranscripts(brainDir, raw)
       }
     } else {
-      collectBrainTranscripts(root, candidates)
+      collectBrainTranscripts(root, raw)
     }
   }
 
-  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs)
-  return candidates[0]?.path ?? null
+  raw.sort((a, b) => b.mtimeMs - a.mtimeMs)
+  const excludeList = (opts.exclude ?? []).filter(Boolean)
+  const nowMs = opts.nowMs ?? Date.now()
+  const activeWindowMs = opts.activeWindowMs ?? 15_000
+
+  const out: TranscriptCandidate[] = []
+  for (const item of raw) {
+    if (excludeList.some((ex) => item.id === ex || item.path.includes(ex))) {
+      continue
+    }
+    const active = nowMs - item.mtimeMs <= activeWindowMs || isRunningSelfToolCall(item.path)
+    out.push({ id: item.id, path: item.path, mtimeMs: item.mtimeMs, active })
+  }
+  return out
+}
+
+export function discoverLatestTranscript(homeDir: string = homedir(), opts: DiscoverOptions = {}): string | null {
+  const candidates = listTranscripts(homeDir, opts)
+  if (candidates.length === 0) return null
+  if (opts.includeActive) return candidates[0].path
+  const completed = candidates.find((c) => !c.active)
+  return completed ? completed.path : candidates[0].path
 }
 
 function safeReadDir(dir: string): string[] {
@@ -96,13 +168,13 @@ function safeReadDir(dir: string): string[] {
 
 function collectBrainTranscripts(
   brainDir: string,
-  out: Array<{ path: string; mtimeMs: number }>,
+  out: Array<{ id: string; path: string; mtimeMs: number }>,
 ): void {
   for (const conv of safeReadDir(brainDir)) {
     const file = join(brainDir, conv, '.system_generated/logs/transcript.jsonl')
     try {
       const st = statSync(file)
-      if (st.isFile()) out.push({ path: file, mtimeMs: st.mtimeMs })
+      if (st.isFile()) out.push({ id: conv, path: file, mtimeMs: st.mtimeMs })
     } catch {}
   }
 }
@@ -252,12 +324,52 @@ function isMainModule(metaUrl: string): boolean {
 
 if (isMainModule(import.meta.url)) {
   const argv = process.argv.slice(2)
-  if (argv.includes('-h') || argv.includes('--help')) {
-    printHelp()
+  let listOnly = false
+  let includeActive = false
+  const exclude: string[] = []
+  let targetArg: string | null = null
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg === '-h' || arg === '--help') {
+      printHelp()
+      process.exit(0)
+    } else if (arg === '--json') {
+      continue
+    } else if (arg === '--list') {
+      listOnly = true
+    } else if (arg === '--include-active') {
+      includeActive = true
+    } else if (arg === '--exclude') {
+      const next = argv[i + 1]
+      if (!next || next.startsWith('-')) {
+        console.error('Missing value for --exclude')
+        process.exit(1)
+      }
+      exclude.push(next)
+      i += 1
+    } else if (arg.startsWith('-')) {
+      console.error(`Unknown option: ${arg}`)
+      process.exit(1)
+    } else {
+      targetArg = arg
+    }
+  }
+
+  if (listOnly) {
+    const items = listTranscripts(homedir(), { includeActive: true, exclude })
+      .slice(0, 10)
+      .map((c) => ({
+        id: c.id,
+        mtime: new Date(c.mtimeMs).toISOString(),
+        active: c.active,
+        path: c.path,
+      }))
+    console.log(JSON.stringify(items, null, 2))
     process.exit(0)
   }
-  const positional = argv.filter((a) => !a.startsWith('-'))
-  const target = positional[0] ? resolve(positional[0]) : discoverLatestTranscript()
+
+  const target = targetArg ? resolve(targetArg) : discoverLatestTranscript(homedir(), { includeActive, exclude })
   if (!target) {
     console.error('No transcript.jsonl found. Pass a file path explicitly.')
     process.exit(1)
