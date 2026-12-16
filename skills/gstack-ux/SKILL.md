@@ -24,5 +24,5 @@ Run before Tier 3 UI mockups (or standalone for pure UX/copy passes) so one cohe
 
 - **Decisive Recommendation** — single chosen pattern + what is dropped.
 - **Observed Constraints** — concrete DOM, viewport, contrast, or a11y constraints found in the repo.
-- **Concrete Redlines** — up to 5 specific changes before Astra/Neon start.
+- **Concrete Redlines** — up to 5 specific changes before `UI Architect` / `Builder` start.
 - **Microcopy Spec** (when copy changes): `Surface | Exact Copy | Action Label | A11y / aria-label | Rationale`

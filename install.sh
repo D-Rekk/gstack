@@ -13,7 +13,7 @@ Usage: ./install.sh [--target <t3c-agy-config-dir>] [--uninstall]
 
 Installs gstack exclusively into T3 Code's Antigravity provider plugin directory
 (keeping global ~/.gemini/config/plugins untouched), links CLI helpers into
-~/.local/bin, and seeds ~/.config/gstack/models.md if missing.
+~/.local/bin, and seeds ~/.config/gstack/models.json if missing.
 EOF
 }
 
@@ -87,7 +87,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
       echo "Removed CLI symlink: $LOCAL_BIN/$bin"
     fi
   done
-  echo "Uninstalled gstack links (preserved $CONFIG_DIR/models.md)."
+  echo "Uninstalled gstack links (preserved $CONFIG_DIR/models.json)."
   exit 0
 fi
 
@@ -104,9 +104,9 @@ ln -sfn "$REPO_DIR/bin/gstack-digest.mjs" "$LOCAL_BIN/gstack-digest"
 echo "Linked CLIs: $LOCAL_BIN/gstack-annotate, $LOCAL_BIN/gstack-digest"
 
 mkdir -p "$CONFIG_DIR"
-if [[ ! -f "$CONFIG_DIR/models.md" ]]; then
-  cp "$REPO_DIR/templates/models.md" "$CONFIG_DIR/models.md"
-  echo "Seeded model roster: $CONFIG_DIR/models.md"
+if [[ ! -f "$CONFIG_DIR/models.json" ]]; then
+  cp "$REPO_DIR/templates/models.json" "$CONFIG_DIR/models.json"
+  echo "Seeded model roster: $CONFIG_DIR/models.json"
 else
-  echo "Kept existing model roster: $CONFIG_DIR/models.md"
+  echo "Kept existing model roster: $CONFIG_DIR/models.json"
 fi

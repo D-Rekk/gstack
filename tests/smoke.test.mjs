@@ -65,6 +65,44 @@ test('rules/AGENTS.md stays compact and all 7 skills have valid YAML frontmatter
     assert.match(fmMatch[1], new RegExp(`^name:\\s*${skill}$`, 'm'))
     assert.match(fmMatch[1], /^description:\s*".+"$/m)
   }
+
+  // Zero hardcoded provider/model IDs or codenames anywhere in rules/ or skills/
+  const modelLeakRe = /(?:gpt-6|gemini-|claude-|codex_cliproxy|antigravity\/)/i
+  assert.equal(modelLeakRe.test(agents), false, 'Hardcoded model/provider ID found in rules/AGENTS.md')
+  for (const skill of skillDirs) {
+    const text = readFileSync(join(ROOT, 'skills', skill, 'SKILL.md'), 'utf8')
+    assert.equal(modelLeakRe.test(text), false, `Hardcoded model/provider ID found in skills/${skill}/SKILL.md`)
+  }
+})
+
+test('templates/models.json defines valid role schema with zero legacy models.md', () => {
+  const modelsPath = join(ROOT, 'templates/models.json')
+  const config = JSON.parse(readFileSync(modelsPath, 'utf8'))
+  assert.equal(config.version, 1)
+  assert.ok(config.roles && typeof config.roles === 'object')
+
+  const assertEntry = (entry, roleName) => {
+    assert.ok(entry && typeof entry === 'object', `Invalid entry for ${roleName}`)
+    assert.equal(typeof entry.providerInstanceId, 'string', `Missing providerInstanceId for ${roleName}`)
+    assert.ok(entry.providerInstanceId.length > 0, `Empty providerInstanceId for ${roleName}`)
+    assert.equal(typeof entry.model, 'string', `Missing model for ${roleName}`)
+    assert.ok(entry.model.length > 0, `Empty model for ${roleName}`)
+    assert.ok(entry.options && typeof entry.options === 'object' && !Array.isArray(entry.options), `Expected options object for ${roleName}`)
+  }
+
+  for (const singleRole of ['lead', 'investigator', 'uiArchitect', 'builder', 'visualCritic', 'auditor']) {
+    assertEntry(config.roles[singleRole], singleRole)
+  }
+  assert.ok(Array.isArray(config.roles.reviewer) && config.roles.reviewer.length >= 1, 'Expected non-empty reviewer fallback array')
+  config.roles.reviewer.forEach((entry, i) => assertEntry(entry, `reviewer[${i}]`))
+
+  let hasLegacyMd = true
+  try {
+    statSync(join(ROOT, 'templates/models.md'))
+  } catch {
+    hasLegacyMd = false
+  }
+  assert.equal(hasLegacyMd, false, 'Legacy templates/models.md should be removed')
 })
 
 test('gstack-annotate --demo emits valid zero-vh T3C HTML with Astra tokens and pan/zoom', () => {

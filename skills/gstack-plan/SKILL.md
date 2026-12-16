@@ -9,7 +9,7 @@ Use when requirements are ambiguous, underspecified, or involve non-trivial arch
 
 ## Workflow
 
-1. **Inspect codebase facts first:** Never ask the user about things answerable from repo files (`AGENTS.md`, `GLOSSARY.md`, schemas, existing tests, `git log`). Run quick targeted lookups—or dispatch `codex_cliproxy/gpt-6.2-sol` (`isolation: "shared"`) for broad read-only exploration—before questioning.
+1. **Inspect codebase facts first:** Never ask the user about things answerable from repo files (`AGENTS.md`, `GLOSSARY.md`, schemas, existing tests, `git log`). Run quick targeted lookups—or dispatch `roles.investigator` from `~/.config/gstack/models.json` (`isolation: "shared"`) for broad read-only exploration—before questioning.
 2. **Walk the decision tree branch by branch:** Resolve dependencies between questions in logical order rather than dumping a laundry list.
 3. **Phrase questions for `"yes"` confirmation:** Format each question with a concrete recommendation so `"yes"` or a short number accepts cleanly:
    - `❓ **Q# — <Topic>:** <Concise question?>`
