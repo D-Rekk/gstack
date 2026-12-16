@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Check installer syntax
+        run: bash -n install.sh
+
+      - name: Typecheck TypeScript (strict)
+        run: |
+          npm install --prefix /tmp/ts-check --no-save typescript @types/node
+          /tmp/ts-check/node_modules/.bin/tsc -p tsconfig.json --noEmit --typeRoots /tmp/ts-check/node_modules/@types --types node
+
+      - name: Run unit and headless Chrome browser tests
+        run: |
+          CHROME_BIN="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser || true)"
+          test -n "$CHROME_BIN"
+          GSTACK_CHROME="$CHROME_BIN" node --test tests/*.test.ts
+
+      - name: Check isolated install, check, and uninstall
+        run: |
+          TMP_HOME="$(mktemp -d)"
+          trap 'rm -rf "$TMP_HOME"' EXIT
+          TARGET="$TMP_HOME/t3-agy-config"
+          mkdir -p "$TARGET"
+          export HOME="$TMP_HOME"
+          export XDG_BIN_HOME="$TMP_HOME/.local/bin"
+          export XDG_CONFIG_HOME="$TMP_HOME/.config"
+          export PATH="$XDG_BIN_HOME:$PATH"
+          ./install.sh --target "$TARGET"
+          ./install.sh --target "$TARGET" --check
+          ./install.sh --target "$TARGET" --uninstall
