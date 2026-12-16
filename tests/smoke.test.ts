@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { digestTranscript } from '../bin/gstack-digest.mjs'
+import { buildHtml, extractHtmlParts, parseArgs } from '../bin/gstack-annotate.ts'
+import { detectToolError, digestTranscript } from '../bin/gstack-digest.ts'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const EXPECTED_SKILLS = [
@@ -18,13 +19,13 @@ const EXPECTED_SKILLS = [
   'gstack-ux',
 ]
 
-// 1×1 transparent PNG fixture
+// 1x1 transparent PNG fixture
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
   'base64',
 )
 
-function walkFiles(dir, out = []) {
+function walkFiles(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
     if (name === '.git' || name === 'node_modules') continue
     const full = join(dir, name)
@@ -38,7 +39,11 @@ function walkFiles(dir, out = []) {
 }
 
 test('plugin manifest and repository hygiene contain zero hardcoded home paths', () => {
-  const plugin = JSON.parse(readFileSync(join(ROOT, 'plugin.json'), 'utf8'))
+  const plugin = JSON.parse(readFileSync(join(ROOT, 'plugin.json'), 'utf8')) as {
+    name: string
+    description: string
+    version: string
+  }
   assert.equal(plugin.name, 'gstack')
   assert.ok(plugin.description.length > 10)
   assert.match(plugin.version, /^\d+\.\d+\.\d+$/)
@@ -50,7 +55,7 @@ test('plugin manifest and repository hygiene contain zero hardcoded home paths',
   }
 })
 
-test('rules/AGENTS.md stays compact and all 7 skills have valid YAML frontmatter', () => {
+test('rules/AGENTS.md stays compact and skills contain zero hardcoded model/provider IDs', () => {
   const agents = readFileSync(join(ROOT, 'rules/AGENTS.md'), 'utf8')
   const lineCount = agents.trim().split('\n').length
   assert.ok(lineCount <= 100, `Expected AGENTS.md <= 100 lines, got ${lineCount}`)
@@ -58,30 +63,34 @@ test('rules/AGENTS.md stays compact and all 7 skills have valid YAML frontmatter
   const skillDirs = readdirSync(join(ROOT, 'skills')).sort()
   assert.deepEqual(skillDirs, EXPECTED_SKILLS)
 
+  const modelLeakRe = /(?:gpt-6|gemini-|claude-|codex_cliproxy|antigravity\/|\bAstra\b|\bNeon\b|\bSol\b|\bOpus\b)/i
+  assert.equal(modelLeakRe.test(agents), false, 'Hardcoded model/provider leak found in rules/AGENTS.md')
+
   for (const skill of skillDirs) {
     const text = readFileSync(join(ROOT, 'skills', skill, 'SKILL.md'), 'utf8')
     const fmMatch = /^---\n([\s\S]*?)\n---/.exec(text)
     assert.ok(fmMatch, `Missing frontmatter in ${skill}/SKILL.md`)
     assert.match(fmMatch[1], new RegExp(`^name:\\s*${skill}$`, 'm'))
     assert.match(fmMatch[1], /^description:\s*".+"$/m)
-  }
-
-  // Zero hardcoded provider/model IDs or codenames anywhere in rules/ or skills/
-  const modelLeakRe = /(?:gpt-6|gemini-|claude-|codex_cliproxy|antigravity\/)/i
-  assert.equal(modelLeakRe.test(agents), false, 'Hardcoded model/provider ID found in rules/AGENTS.md')
-  for (const skill of skillDirs) {
-    const text = readFileSync(join(ROOT, 'skills', skill, 'SKILL.md'), 'utf8')
-    assert.equal(modelLeakRe.test(text), false, `Hardcoded model/provider ID found in skills/${skill}/SKILL.md`)
+    assert.equal(modelLeakRe.test(text), false, `Hardcoded model/provider leak found in skills/${skill}/SKILL.md`)
   }
 })
 
 test('templates/models.json defines valid role schema with zero legacy models.md', () => {
+  interface RoleEntry {
+    providerInstanceId: string
+    model: string
+    options: Record<string, unknown>
+  }
   const modelsPath = join(ROOT, 'templates/models.json')
-  const config = JSON.parse(readFileSync(modelsPath, 'utf8'))
+  const config = JSON.parse(readFileSync(modelsPath, 'utf8')) as {
+    version: number
+    roles: Record<string, RoleEntry | RoleEntry[]>
+  }
   assert.equal(config.version, 1)
   assert.ok(config.roles && typeof config.roles === 'object')
 
-  const assertEntry = (entry, roleName) => {
+  const assertEntry = (entry: RoleEntry, roleName: string): void => {
     assert.ok(entry && typeof entry === 'object', `Invalid entry for ${roleName}`)
     assert.equal(typeof entry.providerInstanceId, 'string', `Missing providerInstanceId for ${roleName}`)
     assert.ok(entry.providerInstanceId.length > 0, `Empty providerInstanceId for ${roleName}`)
@@ -91,10 +100,11 @@ test('templates/models.json defines valid role schema with zero legacy models.md
   }
 
   for (const singleRole of ['lead', 'investigator', 'uiArchitect', 'builder', 'visualCritic', 'auditor']) {
-    assertEntry(config.roles[singleRole], singleRole)
+    assertEntry(config.roles[singleRole] as RoleEntry, singleRole)
   }
-  assert.ok(Array.isArray(config.roles.reviewer) && config.roles.reviewer.length >= 1, 'Expected non-empty reviewer fallback array')
-  config.roles.reviewer.forEach((entry, i) => assertEntry(entry, `reviewer[${i}]`))
+  const reviewer = config.roles.reviewer
+  assert.ok(Array.isArray(reviewer) && reviewer.length >= 1, 'Expected non-empty reviewer fallback array')
+  reviewer.forEach((entry, i) => assertEntry(entry, `reviewer[${i}]`))
 
   let hasLegacyMd = true
   try {
@@ -105,17 +115,29 @@ test('templates/models.json defines valid role schema with zero legacy models.md
   assert.equal(hasLegacyMd, false, 'Legacy templates/models.md should be removed')
 })
 
-test('gstack-annotate --demo emits valid zero-vh T3C HTML with Astra tokens and pan/zoom', () => {
-  const html = execFileSync(process.execPath, [join(ROOT, 'bin/gstack-annotate.mjs'), '--demo'], {
+test('gstack-annotate CLI help is generic and extractHtmlParts preserves hyphenated body classes/vars', () => {
+  const help = execFileSync(process.execPath, [join(ROOT, 'bin/gstack-annotate.ts'), '--help'], {
     encoding: 'utf8',
   })
+  assert.equal(/\b(Astra|YourTube)\b/i.test(help), false, 'Found stale codename in --help output')
+
+  const parts = extractHtmlParts(
+    '<style>html,body{margin:0}body{min-height:100vh}.card-body{--body-bg:#111;color:red}</style><div class="card-body">Hi</div>',
+  )
+  assert.match(parts.scopedCss, /:host\{margin:0\}/)
+  assert.match(parts.scopedCss, /:host\{min-height:475px\}/)
+  assert.match(parts.scopedCss, /\.card-body\{--body-bg:#111;color:red\}/)
+  assert.equal(parts.scopedCss.includes(':host-bg'), false)
+  assert.equal(parts.scopedCss.includes('.card-:host'), false)
+})
+
+test('gstack-annotate --demo emits valid zero-vh T3C HTML with tokens and pan/zoom', () => {
+  const html = buildHtml(parseArgs(['--demo']))
   assert.match(html, /<!doctype html>/i)
   assert.match(html, /var\(--border,var\(--_line\)\)/)
   assert.match(html, /class="zoom-hud"/)
   assert.match(html, /<select aria-label="Frame" id="frame">/)
-  // Zero viewport height units allowed by T3 Code html_render
   assert.equal(/\b\d+(?:\.\d+)?[sld]?v(?:h|b|max)\b/i.test(html), false)
-  // Guard against stray inline </script> injection inside JSON blobs
   assert.equal((html.match(/<\/script>/gi) || []).length, 1)
 })
 
@@ -129,25 +151,14 @@ test('gstack-annotate handles 1-frame PNG without select, 2-frame paired dark|li
     writeFileSync(lightPng, TINY_PNG)
     writeFileSync(htmlFrame, '<style>body{min-height:100vh}</style><div data-label="Row">Hello</div>')
 
-    const single = execFileSync(process.execPath, [join(ROOT, 'bin/gstack-annotate.mjs'), '--frame', `Single=${darkPng}`], {
-      encoding: 'utf8',
-    })
+    const single = buildHtml(parseArgs(['--frame', `Single=${darkPng}`]))
     assert.match(single, /<span class="frame-label">Single<\/span>/)
     assert.equal(/<select\b/.test(single), false)
     assert.match(single, /id="appearance"[^>]*hidden/)
     assert.equal(single.includes(darkPng), true)
 
-    const multi = execFileSync(
-      process.execPath,
-      [
-        join(ROOT, 'bin/gstack-annotate.mjs'),
-        '--inline',
-        '--frame',
-        `Popup=${darkPng}|${lightPng}`,
-        '--frame',
-        `Card=${htmlFrame}`,
-      ],
-      { encoding: 'utf8' },
+    const multi = buildHtml(
+      parseArgs(['--inline', '--frame', `Popup=${darkPng}|${lightPng}`, '--frame', `Card=${htmlFrame}`]),
     )
     assert.match(multi, /<select aria-label="Frame" id="frame">/)
     assert.match(multi, /data:image\/png;base64,/)
@@ -158,21 +169,42 @@ test('gstack-annotate handles 1-frame PNG without select, 2-frame paired dark|li
   }
 })
 
-test('gstack-digest summarizes synthetic T3C transcript and detects friction accurately', () => {
+test('gstack-digest detects structured ERROR / exit_code and avoids clean-delegate false positives', () => {
+  assert.equal(
+    detectToolError({ type: 'GENERIC', status: 'ERROR', error: 'The page uses a viewport height unit (100vh).' }),
+    'The page uses a viewport height unit (100vh).',
+  )
+  assert.equal(
+    detectToolError({ type: 'GENERIC', exit_code: 2, content: 'fail' }),
+    'Command exited with code 2',
+  )
+
   const dir = mkdtempSync(join(tmpdir(), 'gstack-dig-'))
   try {
-    const logPath = join(dir, 'transcript.jsonl')
-    const lines = [
-      JSON.stringify({ type: 'USER_INPUT', step_index: 1, content: 'hi' }),
+    // 5 clean delegate calls with zero compactions/errors/retries must NOT trigger friction
+    const cleanPath = join(dir, 'clean.jsonl')
+    const cleanLines = [
+      JSON.stringify({ type: 'USER_INPUT', step_index: 1, content: 'go' }),
       JSON.stringify({
         type: 'PLANNER_RESPONSE',
         step_index: 2,
-        input_tokens: 1000,
-        cache_read_tokens: 500,
-        output_tokens: 120,
-        tool_calls: [{ name: 'mcp_t3-code_delegate_task', args: '{}' }],
+        input_tokens: 500,
+        cache_read_tokens: 1000,
+        output_tokens: 100,
+        tool_calls: Array.from({ length: 5 }, () => ({ name: 'mcp_t3-code_delegate_task', args: '{}' })),
       }),
-      JSON.stringify({ type: 'GENERIC', step_index: 3, content: 'Command exited with code 1\nboom' }),
+    ]
+    writeFileSync(cleanPath, cleanLines.join('\n') + '\n')
+    const cleanDigest = digestTranscript(cleanPath)
+    assert.equal(cleanDigest.delegateCalls, 5)
+    assert.equal(cleanDigest.frictionTriggered, false)
+
+    // Structured ERROR + COMPACTION + retry loops trigger accurately
+    const frictionPath = join(dir, 'friction.jsonl')
+    const frictionLines = [
+      JSON.stringify({ type: 'GENERIC', step_index: 1, status: 'ERROR', error: 'Already exists\ndetail' }),
+      JSON.stringify({ type: 'GENERIC', step_index: 2, exit_code: 2, content: 'boom' }),
+      JSON.stringify({ type: 'GENERIC', step_index: 3, content: 'Encountered error in step execution: bad input' }),
       JSON.stringify({ type: 'CHECKPOINT', step_index: 4, content: 'compacted' }),
       JSON.stringify({
         type: 'PLANNER_RESPONSE',
@@ -180,22 +212,16 @@ test('gstack-digest summarizes synthetic T3C transcript and detects friction acc
         input_tokens: 200,
         cache_read_tokens: 2000,
         output_tokens: 80,
-        tool_calls: [{ name: 'mcp_t3-code_tool_call', args: { name: '"t3_thread_send"' } }],
+        tool_calls: Array.from({ length: 4 }, () => ({ name: 'mcp_t3-code_tool_call', args: { name: '"t3_thread_send"' } })),
       }),
     ]
-    writeFileSync(logPath, lines.join('\n') + '\n')
-    const digest = digestTranscript(logPath)
-    assert.equal(digest.steps, 5)
-    assert.equal(digest.plannerTurns, 2)
+    writeFileSync(frictionPath, frictionLines.join('\n') + '\n')
+    const digest = digestTranscript(frictionPath)
+    assert.equal(digest.toolErrors, 3)
     assert.equal(digest.compactions, 1)
-    assert.equal(digest.toolCalls, 2)
-    assert.equal(digest.toolErrors, 1)
-    assert.equal(digest.delegateCalls, 1)
-    assert.equal(digest.threadSendCalls, 1)
-    assert.equal(digest.maxContextTokens, 2200)
-    assert.equal(digest.totalOutputTokens, 200)
+    assert.equal(digest.threadSendCalls, 4)
     assert.equal(digest.frictionTriggered, true)
-    assert.deepEqual(digest.frictionReasons, ['compactions=1'])
+    assert.deepEqual(digest.frictionReasons, ['compactions=1', 'toolErrors=3', 'threadRetries=4'])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

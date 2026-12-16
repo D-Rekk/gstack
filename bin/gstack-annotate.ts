@@ -4,7 +4,62 @@ import { basename, extname, resolve } from 'node:path'
 import { stdin } from 'node:process'
 import { fileURLToPath } from 'node:url'
 
-const IMAGE_MIME = {
+export type ImageMimeMap = Readonly<Record<string, string>>
+
+export type FrameInput =
+  | { kind: 'image'; name: string; path: string }
+  | { kind: 'image-pair'; name: string; darkPath: string; lightPath: string }
+  | { kind: 'html'; name: string; path: string }
+
+export interface AnnotateOptions {
+  frames: FrameInput[]
+  title: string
+  out: string | null
+  inline: boolean
+  demo: boolean
+  help: boolean
+}
+
+export interface FrameMeta {
+  id: number
+  kind: 'demo' | 'image' | 'image-pair' | 'html'
+  name: string
+  supportsTheme: boolean
+  width: number | null
+  height: number | null
+}
+
+export interface SeedNote {
+  selector: string
+  label: string
+  x: number
+  y: number
+  text: string
+  x2?: number
+  y2?: number
+}
+
+export interface ExtractedHtmlParts {
+  scopedCss: string
+  markup: string
+  supportsTheme: boolean
+}
+
+interface ImageInfo {
+  src: string
+  width: number | null
+  height: number | null
+}
+
+interface LoadedStage {
+  isDemo: boolean
+  frames: FrameMeta[]
+  imageMedia: string
+  templateMedia: string
+  seedNotes: Record<number, SeedNote[]>
+}
+
+const IMAGE_MIME: ImageMimeMap = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
@@ -14,10 +69,10 @@ const IMAGE_MIME = {
   '.svg': 'image/svg+xml',
 }
 
-function printHelp() {
+function printHelp(): void {
   console.log(`Usage: gstack-annotate [options] [path...]
 
-Wrap screenshots (PNG/JPG/WebP/SVG) or standalone HTML mockups in Astra's minimal,
+Wrap screenshots (PNG/JPG/WebP/SVG) or standalone HTML mockups in a minimal,
 T3C-token-compatible pan/zoom annotation viewer.
 
 Options:
@@ -26,11 +81,11 @@ Options:
   --title <text>   Document title (default: "gstack Annotator")
   --out <file>     Write HTML output to file instead of stdout
   --inline         Base64-inline local images as data: URIs (for GitHub PR Artifacts / standalone use)
-  --demo           Render the built-in Astra YourTube Settings demo stage
+  --demo           Render the built-in interactive demo stage
   -h, --help       Show this help message`)
 }
 
-function escapeHtml(text) {
+function escapeHtml(text: string): string {
   return String(text)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -39,7 +94,7 @@ function escapeHtml(text) {
     .replace(/'/g, '&#39;')
 }
 
-function safeJson(value) {
+function safeJson(value: unknown): string {
   return JSON.stringify(value)
     .replace(/</g, '\\u003c')
     .replace(/>/g, '\\u003e')
@@ -48,7 +103,7 @@ function safeJson(value) {
     .replace(/\u2029/g, '\\u2029')
 }
 
-function requireValue(argv, index, flag) {
+function requireValue(argv: readonly string[], index: number, flag: string): string {
   const value = argv[index + 1]
   if (value === undefined || value === '' || value.startsWith('--')) {
     throw new Error(`Missing value for ${flag}`)
@@ -56,8 +111,15 @@ function requireValue(argv, index, flag) {
   return value
 }
 
-export function parseArgs(argv) {
-  const opts = { frames: [], title: 'gstack Annotator', out: null, inline: false, demo: false, help: false }
+export function parseArgs(argv: readonly string[]): AnnotateOptions {
+  const opts: AnnotateOptions = {
+    frames: [],
+    title: 'gstack Annotator',
+    out: null,
+    inline: false,
+    demo: false,
+    help: false,
+  }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === '-h' || arg === '--help') {
@@ -81,12 +143,12 @@ export function parseArgs(argv) {
   return opts
 }
 
-function stemName(filePath, fallbackIndex) {
+function stemName(filePath: string, fallbackIndex: number): string {
   const base = basename(filePath, extname(filePath))
   return base || `Frame ${fallbackIndex}`
 }
 
-function parseFrameSpec(spec, index) {
+function parseFrameSpec(spec: string, index: number): FrameInput {
   const eq = spec.indexOf('=')
   const name = eq > 0 ? spec.slice(0, eq).trim() : null
   const rhs = eq > 0 ? spec.slice(eq + 1).trim() : spec.trim()
@@ -109,14 +171,14 @@ function parseFrameSpec(spec, index) {
     : { kind: 'image', name: name || stemName(primary, index), path: primary }
 }
 
-function readPngDims(buf) {
+function readPngDims(buf: Buffer): { width: number; height: number } | null {
   if (buf.length >= 24 && buf.toString('ascii', 1, 4) === 'PNG') {
     return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) }
   }
   return null
 }
 
-function readImageInfo(filePath, inline) {
+function readImageInfo(filePath: string, inline: boolean): ImageInfo {
   const buf = readFileSync(filePath)
   const ext = extname(filePath).toLowerCase()
   const dims = ext === '.png' ? readPngDims(buf) : null
@@ -126,41 +188,42 @@ function readImageInfo(filePath, inline) {
   return { src, width: dims?.width ?? null, height: dims?.height ?? null }
 }
 
-function extractHtmlParts(rawHtml) {
+export function extractHtmlParts(rawHtml: string): ExtractedHtmlParts {
   let clean = rawHtml.replace(/<!doctype[^>]*>/gi, '')
-  const styles = []
-  clean = clean.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_, css) => {
+  const styles: string[] = []
+  clean = clean.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_, css: string) => {
     styles.push(css)
     return ''
   })
-  // Strip outer document tags while preserving inner markup
   clean = clean
     .replace(/<\/?(?:html|head|meta|title)\b[^>]*>/gi, '')
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
     .replace(/<\/?body\b[^>]*>/gi, '')
     .trim()
 
-  const normalizeVh = (css) =>
+  const vhSingleRe = new RegExp(String.raw`\b(\d+(?:\.\d+)?)[sld]?v[hb]\b`, 'gi')
+  const vhAnyRe = new RegExp(String.raw`\b(\d+(?:\.\d+)?)[sld]?v(?:h|b|max)\b`, 'gi')
+  const normalizeCss = (css: string): string =>
     css
       .replace(/:\s*root\b/g, ':host')
-      .replace(/\bhtml\s*,\s*body\b/g, ':host')
-      .replace(/\bbody\b/g, ':host')
+      .replace(/(?<![.#-])\bhtml\s*,\s*(?<![.#-])\bbody\b(?![-])/g, ':host')
+      .replace(/(?<![.#-])\bbody\b(?![-])/g, ':host')
       .replace(/\b100[sld]?v[hb]\b/gi, '475px')
-      .replace(new RegExp(String.raw`\b(\d+(?:\.\d+)?)[sld]?v[hb]\b`, 'gi'), (_, n) => `${Math.round(Number(n) * 4.75)}px`)
+      .replace(vhSingleRe, (_, n: string) => `${Math.round(Number(n) * 4.75)}px`)
 
-  const scopedCss = styles.map(normalizeVh).join('\n')
+  const scopedCss = styles.map(normalizeCss).join('\n')
   const supportsTheme = /\[data-theme\s*=\s*["']?(?:dark|light)/i.test(scopedCss + clean)
-  const sanitizedMarkup = clean.replace(new RegExp(String.raw`\b(\d+(?:\.\d+)?)[sld]?v(?:h|b|max)\b`, 'gi'), '100%')
+  const sanitizedMarkup = clean.replace(vhAnyRe, '100%')
   return { scopedCss, markup: sanitizedMarkup, supportsTheme }
 }
 
-function loadFrames(opts) {
+function loadFrames(opts: AnnotateOptions): LoadedStage {
   if (opts.demo) {
     return {
       isDemo: true,
       frames: [
-        { id: 0, kind: 'demo', name: 'Home', supportsTheme: true },
-        { id: 1, kind: 'demo', name: 'About', supportsTheme: true },
+        { id: 0, kind: 'demo', name: 'Home', supportsTheme: true, width: 380, height: 425 },
+        { id: 1, kind: 'demo', name: 'About', supportsTheme: true, width: 380, height: 425 },
       ],
       imageMedia: '',
       templateMedia: '',
@@ -168,19 +231,19 @@ function loadFrames(opts) {
         0: [
           {
             selector: '.yt-row',
-            label: 'YouTube dark mode',
+            label: 'Theme setting row',
             x: 192,
             y: 162,
-            text: 'Tighten vertical padding by 4px so rows match Studio density.',
+            text: 'Tighten vertical padding by 4px so rows match target density.',
           },
         ],
       },
     }
   }
 
-  const frames = []
-  const imageBlocks = []
-  const templateBlocks = []
+  const frames: FrameMeta[] = []
+  const imageBlocks: string[] = []
+  const templateBlocks: string[] = []
   opts.frames.forEach((f, id) => {
     if (f.kind === 'image') {
       const info = readImageInfo(f.path, opts.inline)
@@ -206,7 +269,7 @@ function loadFrames(opts) {
     } else {
       const raw = readFileSync(f.path, 'utf8')
       const parts = extractHtmlParts(raw)
-      frames.push({ id, kind: 'html', name: f.name, supportsTheme: parts.supportsTheme })
+      frames.push({ id, kind: 'html', name: f.name, supportsTheme: parts.supportsTheme, width: null, height: null })
       const cssTag = parts.scopedCss ? `<style>${parts.scopedCss}</style>` : ''
       templateBlocks.push(
         `<template class="frame-html-tpl" data-frame-id="${id}">${cssTag}<div class="gstack-html-root" data-theme="dark">${parts.markup}</div></template>`,
@@ -223,11 +286,11 @@ function loadFrames(opts) {
   }
 }
 
-const DEMO_STAGE_HTML = `<article data-theme="dark" data-label="Settings"><div class="brand" data-label="YourTube"><i class="logo"></i><b>YourTube</b><span>Settings</span></div>
-<section data-label="YOUTUBE"><h2>YOUTUBE</h2><div class="yt-row" data-label="Watch page"><svg viewBox="0 0 24 24"><path d="M3 4h18v16H3z M10 9l5 3-5 3z"/></svg>Watch page<span></span><svg viewBox="0 0 24 24"><path d="m10 7 5 5-5 5"/></svg></div><div class="yt-row" data-label="YouTube dark mode"><svg viewBox="0 0 24 24"><path d="M21 13A9 9 0 1 1 11 3a8 8 0 0 0 10 10Z"/></svg>YouTube dark mode<span>Auto</span><svg viewBox="0 0 24 24"><path d="m10 7 5 5-5 5"/></svg></div></section><section data-label="YOURTUBE"><h2>YOURTUBE</h2><div class="yt-row" data-label="Popup theme"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c5 0-2-6 4-6s6-12-4-12Z M7 11h.5M11 7h.5M16 9h.5"/></svg>Popup theme<span id="theme">Dark</span><svg viewBox="0 0 24 24"><path d="m10 7 5 5-5 5"/></svg></div><div class="yt-row" data-label="About"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 .01 0M12 11v5M12 8v.3"/></svg>About<span></span><svg viewBox="0 0 24 24"><path d="m10 7 5 5-5 5"/></svg></div></section>
+const DEMO_STAGE_HTML = `<article data-theme="dark" data-label="Settings"><div class="brand" data-label="Header"><i class="logo"></i><b>App</b><span>Settings</span></div>
+<section data-label="GENERAL"><h2>GENERAL</h2><div class="yt-row" data-label="Layout row"><svg viewBox="0 0 24 24"><path d="M3 4h18v16H3z M10 9l5 3-5 3z"/></svg>Layout<span></span><svg viewBox="0 0 24 24"><path d="m10 7 5 5-5 5"/></svg></div><div class="yt-row" data-label="Theme setting row"><svg viewBox="0 0 24 24"><path d="M21 13A9 9 0 1 1 11 3a8 8 0 0 0 10 10Z"/></svg>Appearance<span>Auto</span><svg viewBox="0 0 24 24"><path d="m10 7 5 5-5 5"/></svg></div></section><section data-label="PREFERENCES"><h2>PREFERENCES</h2><div class="yt-row" data-label="Theme row"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c5 0-2-6 4-6s6-12-4-12Z M7 11h.5M11 7h.5M16 9h.5"/></svg>Surface theme<span id="theme">Dark</span><svg viewBox="0 0 24 24"><path d="m10 7 5 5-5 5"/></svg></div><div class="yt-row" data-label="About"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 .01 0M12 11v5M12 8v.3"/></svg>About<span></span><svg viewBox="0 0 24 24"><path d="m10 7 5 5-5 5"/></svg></div></section>
 <footer data-label="Storage">Local storage only · 380×580</footer></article>`
 
-export function buildHtml(opts) {
+export function buildHtml(opts: AnnotateOptions): string {
   const { isDemo, frames, imageMedia, templateMedia, seedNotes } = loadFrames(opts)
   if (frames.length === 0) {
     throw new Error('Pass at least one --frame / path, or run with --demo.')
@@ -244,15 +307,6 @@ export function buildHtml(opts) {
   const stageMarkup = isDemo
     ? DEMO_STAGE_HTML
     : `<article id="stage-surface" data-theme="dark" data-label="Canvas"><div id="stage-content">${imageMedia}</div></article>\n${templateMedia}`
-
-  const meta = frames.map(({ id, kind, name, supportsTheme, width, height }) => ({
-    id,
-    kind,
-    name,
-    supportsTheme: Boolean(supportsTheme),
-    width: width ?? null,
-    height: height ?? null,
-  }))
 
   return `<!doctype html>
 <html lang="en">
@@ -339,10 +393,10 @@ details textarea{font:var(--mono)}
   </main>
 </div>
 <script>
-const FRAMES=${safeJson(meta)},SEED=${safeJson(seedNotes)},IS_DEMO=${isDemo ? 'true' : 'false'}
+const FRAMES=${safeJson(frames)},SEED=${safeJson(seedNotes)},IS_DEMO=${isDemo ? 'true' : 'false'}
 const $=s=>document.querySelector(s),a=$('article'),m=$('main'),f=$('#frame'),p=$('aside'),t=$('aside textarea'),tag=$('#tag'),c=$('#comment'),copy=$('#copy'),drawer=$('details'),toggle=$('#appearance'),layer=$('.canvas'),percent=$('#reset'),host=$('#stage-content')
 const notes=Object.fromEntries(FRAMES.map(fr=>[fr.id,[...(SEED[fr.id]||[])]]))
-let activeId=FRAMES[0].id,theme='dark',mode=false,start=null,hit=null,current=null,timer=null,zoom=1,fitZoom=1,tx=0,ty=0,pan=null,space=false,startClientX=0,startClientY=0,shadow=null
+let activeId=FRAMES[0].id,theme='dark',mode=false,start=null,hit=null,hitPrevOutline='',current=null,timer=null,zoom=1,fitZoom=1,tx=0,ty=0,pan=null,space=false,startClientX=0,startClientY=0,shadow=null,lastW=0,lastH=0
 const levels=[0.25,0.35,0.5,0.75,1,1.25,1.5,2,3,4]
 const activeFrame=()=>FRAMES.find(fr=>fr.id===activeId)||FRAMES[0]
 const list=()=>notes[activeId]
@@ -350,8 +404,17 @@ const clamp=(v,h)=>Math.max(0,Math.min(v,h))
 const scaleNow=()=>a.offsetWidth>0?(a.getBoundingClientRect().width/a.offsetWidth)||zoom:zoom
 const point=e=>{const b=a.getBoundingClientRect(),z=scaleNow();return{x:clamp(Math.round((e.clientX-b.left)/z),a.offsetWidth),y:clamp(Math.round((e.clientY-b.top)/z),a.offsetHeight)}}
 const title=n=>n.x2!=null?'Region '+n.x+','+n.y+' → '+n.x2+','+n.y2:n.selector+' · '+n.label
+const fmtDims=fr=>(fr.width&&fr.height)?fr.width+'×'+fr.height:''
 
-function clearHit(){if(hit){try{hit.style.outline='';hit.classList?.remove('hit')}catch{}}hit=null;tag.hidden=true}
+function clearHit(){
+ if(hit){
+  try{
+   hit.classList?.remove('hit')
+   if(hit!==a)hit.style.outline=hitPrevOutline
+  }catch{}
+ }
+ hit=null;hitPrevOutline='';tag.hidden=true
+}
 function computeFitZoom(){
  const fr=activeFrame(),w=fr.width||a.offsetWidth||380,h=fr.height||a.offsetHeight||400
  if(!w||!h)return 1
@@ -373,38 +436,53 @@ function scaleTo(z,x=0,y=0){
 function resetView(){fitZoom=computeFitZoom();tx=0;ty=0;zoom=fitZoom;paint()}
 function step(dir){scaleTo(dir>0?(levels.find(v=>v>zoom+0.0001)??4):([...levels].reverse().find(v=>v<zoom-0.0001)??Math.min(0.25,fitZoom)))}
 
-function syncStage(){
+function applyDims(fr,w,h,preserveView){
+ if(!w||!h)return
+ const changed=lastW!==w||lastH!==h
+ fr.width=w;fr.height=h
+ if(!IS_DEMO){a.style.width=w+'px';a.style.height=h+'px'}
+ lastW=w;lastH=h
+ if(!preserveView||changed){resetView()}else{paint()}
+}
+
+function syncStage(preserveView=false){
  const fr=activeFrame()
  if(IS_DEMO){
   a.dataset.theme=theme
   const lbl=$('#theme');if(lbl)lbl.textContent=theme==='dark'?'Dark':'Light'
- }else{
-  if(fr.kind==='html'){
-   document.querySelectorAll('.frame-media').forEach(img=>{img.hidden=true})
-   a.style.width='';a.style.height=''
-   const tpl=document.querySelector('.frame-html-tpl[data-frame-id="'+fr.id+'"]')
-   if(tpl&&host){
-    if(!shadow)shadow=host.attachShadow({mode:'open'})
-    shadow.replaceChildren(tpl.content.cloneNode(true))
-    const root=shadow.querySelector('.gstack-html-root')
-    if(root)root.setAttribute('data-theme',theme)
-    requestAnimationFrame(()=>{fr.width=a.offsetWidth;fr.height=a.offsetHeight;resetView()})
-   }
-  }else{
-   if(shadow)shadow.replaceChildren()
-   if(fr.width&&fr.height){a.style.width=fr.width+'px';a.style.height=fr.height+'px'}
-   document.querySelectorAll('.frame-media').forEach(img=>{
-    const match=Number(img.dataset.frameId)===fr.id&&(fr.kind==='image'||img.dataset.variant===theme)
-    img.hidden=!match
-    if(match){
-     const syncDims=()=>{
-      const w=img.naturalWidth||fr.width||img.width,h=img.naturalHeight||fr.height||img.height
-      if(w&&h){fr.width=w;fr.height=h;a.style.width=w+'px';a.style.height=h+'px';resetView()}
-     }
-     if(img.complete&&img.naturalWidth){syncDims()}else{img.onload=syncDims}
-    }
+  applyDims(fr,a.offsetWidth||380,a.offsetHeight||425,preserveView)
+ }else if(fr.kind==='html'){
+  document.querySelectorAll('.frame-media').forEach(img=>{img.hidden=true})
+  a.style.width='';a.style.height=''
+  const tpl=document.querySelector('.frame-html-tpl[data-frame-id="'+fr.id+'"]')
+  if(tpl&&host){
+   if(!shadow)shadow=host.attachShadow({mode:'open'})
+   shadow.replaceChildren(tpl.content.cloneNode(true))
+   const root=shadow.querySelector('.gstack-html-root')
+   if(root)root.setAttribute('data-theme',theme)
+   const w=a.offsetWidth,h=a.offsetHeight
+   if(w&&h)applyDims(fr,w,h,preserveView)
+   requestAnimationFrame(()=>{
+    if(activeId!==fr.id)return
+    const rw=a.offsetWidth,rh=a.offsetHeight
+    if(rw&&rh)applyDims(fr,rw,rh,preserveView)
    })
   }
+ }else{
+  if(shadow)shadow.replaceChildren()
+  if(fr.width&&fr.height)applyDims(fr,fr.width,fr.height,preserveView)
+  document.querySelectorAll('.frame-media').forEach(img=>{
+   const match=Number(img.dataset.frameId)===fr.id&&(fr.kind==='image'||img.dataset.variant===theme)
+   img.hidden=!match
+   if(match){
+    const syncDims=()=>{
+     if(activeId!==fr.id)return
+     const w=img.naturalWidth||fr.width||img.width,h=img.naturalHeight||fr.height||img.height
+     applyDims(fr,w,h,preserveView)
+    }
+    if(img.complete&&img.naturalWidth){syncDims()}else{img.onload=syncDims}
+   }
+  })
  }
  toggle.hidden=!fr.supportsTheme
  if(fr.supportsTheme){
@@ -446,7 +524,7 @@ function edit(n){
 }
 function describeTarget(raw){
  const fr=activeFrame()
- if(fr.kind==='image'||fr.kind==='image-pair')return{el:a,selector:fr.name,label:(fr.width&&fr.height)?fr.width+'×'+fr.height:'screenshot'}
+ if(fr.kind==='image'||fr.kind==='image-pair')return{el:a,selector:fr.name,label:fmtDims(fr)||'screenshot'}
  const el=(raw&&raw.closest)?(raw.closest('[data-label],.yt-row,button,section,article,div')||raw):a
  const cls=(el.className||'').toString().trim().split(/\\s+/).filter(Boolean)[0]
  const selector=el.id?'#'+el.id:cls?'.'+cls:(el.localName||'div')
@@ -459,8 +537,24 @@ function elementAt(e){
  return e.target
 }
 
-toggle.onclick=()=>{theme=theme==='dark'?'light':'dark';syncStage();render()}
-if(f)f.onchange=()=>{activeId=Number(f.value);closeEdit();syncStage();render();resetView()}
+function buildMarkdown(){
+ const populated=FRAMES.filter(fr=>notes[fr.id].length>0)
+ const count=populated.reduce((acc,fr)=>acc+notes[fr.id].length,0)
+ if(!count)return ''
+ const singleDims=populated.length===1?fmtDims(populated[0]):''
+ let md='### UI Feedback ('+count+' annotation'+(count===1?'':'s')+(singleDims?' · '+singleDims:'')+')'
+ for(const fr of populated){
+  if(populated.length>1){
+   const d=fmtDims(fr)
+   md+='\\n\\n#### Frame: '+fr.name+(d?' ('+d+')':'')
+  }
+  md+='\\n'+notes[fr.id].map((n,i)=>(i+1)+'. **['+(n.x2!=null?title(n):'\`'+n.selector+'\` ("'+n.label+'") @ \`'+n.x+','+n.y+'\`')+']** '+n.text).join('\\n')
+ }
+ return md
+}
+
+toggle.onclick=()=>{theme=theme==='dark'?'light':'dark';syncStage(true);render()}
+if(f)f.onchange=()=>{activeId=Number(f.value);closeEdit();syncStage(false);render()}
 c.onclick=()=>{closeEdit();mode=!mode;c.setAttribute('aria-pressed',mode);m.classList.toggle('on',mode)}
 t.oninput=()=>$('#save').disabled=!t.value.trim()
 $('#save').onclick=()=>{current.text=t.value.trim();if(!list().includes(current))list().push(current);closeEdit()}
@@ -513,7 +607,7 @@ a.onpointermove=e=>{
  if(space||pan||!mode||current||e.target.closest('button.pin, button.box'))return
  const desc=describeTarget(elementAt(e))
  hit=desc.el
- if(hit===a){a.classList.add('hit')}else{try{hit.style.outline='1.5px solid var(--blue)'}catch{}}
+ if(hit===a){a.classList.add('hit')}else{try{hitPrevOutline=hit.style.outline||'';hit.style.outline='1.5px solid var(--blue)'}catch{}}
  tag.textContent=title(desc);tag.hidden=false
  const b=hit.getBoundingClientRect(),s=m.getBoundingClientRect()
  tag.style.left=6+clamp(b.left-s.left-6,m.clientWidth-tag.offsetWidth-12)+'px'
@@ -529,15 +623,8 @@ a.onpointerup=e=>{if(!start)return;const n=region(e)||start;start=null;edit(n)}
 a.onpointercancel=closeEdit
 
 copy.onclick=async()=>{
- const populated=FRAMES.filter(fr=>notes[fr.id].length>0)
- const count=populated.reduce((acc,fr)=>acc+notes[fr.id].length,0)
- if(!count)return
- const fr0=activeFrame(),dims=fr0.width&&fr0.height?' · '+fr0.width+'×'+fr0.height:''
- let md='### UI Feedback ('+count+' annotation'+(count===1?'':'s')+dims+')'
- for(const fr of populated){
-  if(populated.length>1)md+='\\n\\n#### Frame: '+fr.name
-  md+='\\n'+notes[fr.id].map((n,i)=>(i+1)+'. **['+(n.x2!=null?title(n):'\`'+n.selector+'\` ("'+n.label+'") @ \`'+n.x+','+n.y+'\`')+']** '+n.text).join('\\n')
- }
+ const md=buildMarkdown()
+ if(!md)return
  drawer.hidden=true
  let copied=false
  const el=document.createElement('textarea')
@@ -551,15 +638,16 @@ copy.onclick=async()=>{
   drawer.hidden=false;drawer.open=true
   const out=drawer.querySelector('textarea');out.value=md;out.select();return
  }
- copy.textContent='Copied ✓';clearTimeout(timer);timer=setTimeout(()=>copy.textContent='Copy · '+count,1600)
+ copy.textContent='Copied ✓';clearTimeout(timer);timer=setTimeout(()=>copy.textContent='Copy · '+countFromBtn(),1600)
+ function countFromBtn(){return FRAMES.reduce((acc,fr)=>acc+notes[fr.id].length,0)}
 }
 
-syncStage();render();resetView()
+syncStage(false);render()
 </script>
 </html>`
 }
 
-function isMainModule(metaUrl) {
+function isMainModule(metaUrl: string): boolean {
   if (!process.argv[1]) return false
   try {
     return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(metaUrl))
@@ -569,11 +657,11 @@ function isMainModule(metaUrl) {
 }
 
 if (isMainModule(import.meta.url)) {
-  let opts
+  let opts: AnnotateOptions
   try {
     opts = parseArgs(process.argv.slice(2))
   } catch (err) {
-    console.error(err.message)
+    console.error(err instanceof Error ? err.message : String(err))
     process.exit(1)
   }
   if (opts.help) {
@@ -593,7 +681,7 @@ if (isMainModule(import.meta.url)) {
       process.stdout.write(html)
     }
   } catch (err) {
-    console.error(err.message)
+    console.error(err instanceof Error ? err.message : String(err))
     process.exit(1)
   }
 }

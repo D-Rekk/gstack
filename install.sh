@@ -5,15 +5,22 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOCAL_BIN="${XDG_BIN_HOME:-$HOME/.local/bin}"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/gstack"
 UNINSTALL=0
+CHECK_ONLY=0
 TARGET_DIR=""
 
 usage() {
   cat <<'EOF'
-Usage: ./install.sh [--target <t3c-agy-config-dir>] [--uninstall]
+Usage: ./install.sh [--target <t3c-agy-config-dir>] [--check] [--uninstall]
 
 Installs gstack exclusively into T3 Code's Antigravity provider plugin directory
-(keeping global ~/.gemini/config/plugins untouched), links CLI helpers into
-~/.local/bin, and seeds ~/.config/gstack/models.json if missing.
+(keeping global ~/.gemini/config/plugins untouched), links native TypeScript CLI
+helpers into ~/.local/bin, and seeds + validates ~/.config/gstack/models.json.
+
+Options:
+  --target <dir>  Explicit T3 Code Antigravity config directory
+  --check         Verify symlinks, plugin isolation, Node >= 22.18, PATH, and models.json schema
+  --uninstall     Remove plugin and CLI symlinks (preserves ~/.config/gstack/models.json)
+  -h, --help      Show this help message
 EOF
 }
 
@@ -21,6 +28,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --uninstall)
       UNINSTALL=1
+      shift
+      ;;
+    --check)
+      CHECK_ONLY=1
       shift
       ;;
     --target)
@@ -40,7 +51,77 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-chmod +x "$REPO_DIR/bin/gstack-annotate.mjs" "$REPO_DIR/bin/gstack-digest.mjs" "$REPO_DIR/install.sh"
+check_node_version() {
+  if ! command -v node >/dev/null 2>&1; then
+    echo "Error: node is required (>= 22.18.0 for native TypeScript execution)." >&2
+    exit 1
+  fi
+  if ! node -e '
+    const [maj, min] = process.versions.node.split(".").map(Number);
+    if (maj < 22 || (maj === 22 && min < 18)) {
+      console.error("Error: Node " + process.versions.node + " is too old; need >= 22.18.0 for native .ts execution.");
+      process.exit(1);
+    }
+  '; then
+    exit 1
+  fi
+}
+
+validate_models_json() {
+  local file="$1"
+  [[ -f "$file" ]] || { echo "Error: missing models config: $file" >&2; return 1; }
+  node -e '
+    const fs = require("node:fs");
+    const file = process.argv[1];
+    let cfg;
+    try {
+      cfg = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch (e) {
+      console.error("Invalid JSON in " + file + ": " + e.message);
+      process.exit(1);
+    }
+    if (!cfg || cfg.version !== 1 || !cfg.roles || typeof cfg.roles !== "object") {
+      console.error("Invalid " + file + ": expected { version: 1, roles: { ... } }");
+      process.exit(1);
+    }
+    const checkEntry = (entry, name) => {
+      if (!entry || typeof entry !== "object") {
+        console.error("Invalid role " + name + " in " + file);
+        process.exit(1);
+      }
+      if (typeof entry.providerInstanceId !== "string" || !entry.providerInstanceId) {
+        console.error("Missing providerInstanceId for roles." + name + " in " + file);
+        process.exit(1);
+      }
+      if (typeof entry.model !== "string" || !entry.model) {
+        console.error("Missing model for roles." + name + " in " + file);
+        process.exit(1);
+      }
+      if (!entry.options || typeof entry.options !== "object" || Array.isArray(entry.options)) {
+        console.error("Expected options object for roles." + name + " in " + file);
+        process.exit(1);
+      }
+    };
+    for (const r of ["lead", "investigator", "uiArchitect", "builder", "visualCritic", "auditor"]) {
+      checkEntry(cfg.roles[r], r);
+    }
+    if (!Array.isArray(cfg.roles.reviewer) || cfg.roles.reviewer.length === 0) {
+      console.error("Expected non-empty roles.reviewer array in " + file);
+      process.exit(1);
+    }
+    cfg.roles.reviewer.forEach((e, i) => checkEntry(e, "reviewer[" + i + "]"));
+  ' "$file"
+}
+
+warn_if_missing_from_path() {
+  case ":$PATH:" in
+    *":$LOCAL_BIN:"*) ;;
+    *)
+      echo "Warning: $LOCAL_BIN is not in PATH. Add to your shell profile:" >&2
+      echo "  export PATH=\"\$HOME/.local/bin:\$PATH\"" >&2
+      ;;
+  esac
+}
 
 discover_targets() {
   if [[ -n "$TARGET_DIR" ]]; then
@@ -91,6 +172,50 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
   exit 0
 fi
 
+check_node_version
+
+if [[ "$CHECK_ONLY" -eq 1 ]]; then
+  failures=0
+  for cfg in "${TARGETS[@]}"; do
+    dest="$cfg/plugins/gstack"
+    if [[ -L "$dest" && -e "$dest/plugin.json" ]]; then
+      echo "OK plugin symlink: $dest -> $(readlink "$dest")"
+    else
+      echo "MISSING plugin symlink: $dest" >&2
+      failures=$((failures + 1))
+    fi
+  done
+
+  if [[ -e "$HOME/.gemini/config/plugins/gstack" ]]; then
+    echo "WARN global AGY plugin pollution: $HOME/.gemini/config/plugins/gstack exists" >&2
+    failures=$((failures + 1))
+  else
+    echo "OK isolation: global AGY plugins dir untouched"
+  fi
+
+  for bin in gstack-annotate gstack-digest; do
+    if [[ -x "$LOCAL_BIN/$bin" ]] && "$LOCAL_BIN/$bin" --help >/dev/null 2>&1; then
+      echo "OK CLI: $LOCAL_BIN/$bin"
+    else
+      echo "FAILED CLI: $LOCAL_BIN/$bin" >&2
+      failures=$((failures + 1))
+    fi
+  done
+
+  if validate_models_json "$CONFIG_DIR/models.json"; then
+    echo "OK schema: $CONFIG_DIR/models.json"
+  else
+    failures=$((failures + 1))
+  fi
+
+  warn_if_missing_from_path
+  [[ "$failures" -eq 0 ]] || exit 1
+  echo "All gstack checks passed."
+  exit 0
+fi
+
+chmod +x "$REPO_DIR/bin/gstack-annotate.ts" "$REPO_DIR/bin/gstack-digest.ts" "$REPO_DIR/install.sh"
+
 for cfg in "${TARGETS[@]}"; do
   mkdir -p "$cfg/plugins"
   dest="$cfg/plugins/gstack"
@@ -99,8 +224,8 @@ for cfg in "${TARGETS[@]}"; do
 done
 
 mkdir -p "$LOCAL_BIN"
-ln -sfn "$REPO_DIR/bin/gstack-annotate.mjs" "$LOCAL_BIN/gstack-annotate"
-ln -sfn "$REPO_DIR/bin/gstack-digest.mjs" "$LOCAL_BIN/gstack-digest"
+ln -sfn "$REPO_DIR/bin/gstack-annotate.ts" "$LOCAL_BIN/gstack-annotate"
+ln -sfn "$REPO_DIR/bin/gstack-digest.ts" "$LOCAL_BIN/gstack-digest"
 echo "Linked CLIs: $LOCAL_BIN/gstack-annotate, $LOCAL_BIN/gstack-digest"
 
 mkdir -p "$CONFIG_DIR"
@@ -110,3 +235,7 @@ if [[ ! -f "$CONFIG_DIR/models.json" ]]; then
 else
   echo "Kept existing model roster: $CONFIG_DIR/models.json"
 fi
+
+validate_models_json "$CONFIG_DIR/models.json"
+echo "Validated model roster: $CONFIG_DIR/models.json"
+warn_if_missing_from_path

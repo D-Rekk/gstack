@@ -7,7 +7,7 @@ Lean, zero-dependency cross-model orchestration plugin for **T3 Code** built aro
 - **One Lead, zero background daemons:** Runs interactively inside T3 Code using native `delegate_task`, `t3_thread_send`, `html_preview`, and `html_render`.
 - **Single-source model config (`~/.config/gstack/models.json`):** Rules and skills are strictly role-based (`lead`, `investigator`, `uiArchitect`, `builder`, `visualCritic`, `reviewer`, `auditor`), reading every provider, model ID, option, and fallback rule from `~/.config/gstack/models.json`.
 - **Native worktree isolation:** Parallel or isolated coding tracks run directly via `delegate_task` with `isolation: "worktree"`—no external wrapper daemons or filesystem shims.
-- **Zero npm dependencies:** Built purely on Node 22+ / Bun ESM and Bash.
+- **Zero npm dependencies, native TypeScript:** Written in strict erasable TypeScript (`bin/*.ts`) executed natively on Node `>= 22.18` or Bun with zero build step.
 - **T3 Code-only isolation:** `./install.sh` links the plugin exclusively into your T3 Code provider profile (`$HOME/.t3/userdata/providers/*/config/plugins/gstack`), keeping global Antigravity App plugins untouched.
 
 ## Four-Tier Execution Ladder
@@ -33,10 +33,12 @@ Lean, zero-dependency cross-model orchestration plugin for **T3 Code** built aro
 
 ## Zero-Dependency Tools
 
-- **`gstack-annotate`** (`bin/gstack-annotate.mjs`): Wraps 1+ local screenshots (PNG/JPG/WebP) or HTML mockups into a minimal T3C-token pan/zoom click-to-comment HTML page with natural `1×` Markdown feedback export.
-- **`gstack-digest`** (`bin/gstack-digest.mjs`): Computes zero-LLM counts (steps, compactions, tool errors, delegates, tokens, friction triggers) over T3 Code `transcript.jsonl` logs.
+- **`gstack-annotate`** (`bin/gstack-annotate.ts`): Wraps 1+ local screenshots (PNG/JPG/WebP) or HTML mockups into a minimal T3C-token pan/zoom click-to-comment HTML page with natural `1×` Markdown feedback export.
+- **`gstack-digest`** (`bin/gstack-digest.ts`): Computes zero-LLM counts (steps, compactions, tool errors, delegate/retry counts, tokens, friction triggers) over T3 Code `transcript.jsonl` logs.
 
 ## Install
+
+Requires Node `>= 22.18.0` (or Bun).
 
 ```bash
 git clone https://github.com/D-Rekk/gstack.git ~/Code/gstack
@@ -45,14 +47,16 @@ cd ~/Code/gstack
 ```
 
 What `./install.sh` does (macOS & Linux):
-1. Symlinks this directory into your T3 Code provider `plugins/gstack` folder(s).
-2. Links `gstack-annotate` and `gstack-digest` into `~/.local/bin/`.
-3. Seeds `~/.config/gstack/models.json` from `templates/models.json` if missing (existing overrides are preserved).
+1. Checks Node `>= 22.18.0` and links this directory into your T3 Code provider `plugins/gstack` folder(s).
+2. Links `gstack-annotate` and `gstack-digest` into `~/.local/bin/` (warning if missing from `$PATH`).
+3. Seeds `~/.config/gstack/models.json` from `templates/models.json` if missing and validates its schema.
 
-Run `./install.sh --uninstall` to remove symlinks cleanly (preserving your local `~/.config/gstack/models.json`).
+Useful flags:
+- `./install.sh --check` — verify plugin symlinks, isolation, CLI helpers, `$PATH`, and `models.json` schema.
+- `./install.sh --uninstall` — remove symlinks cleanly while preserving `~/.config/gstack/models.json`.
 
 ## Test
 
 ```bash
-node --test tests/smoke.test.mjs
+node --test tests/*.test.ts
 ```
