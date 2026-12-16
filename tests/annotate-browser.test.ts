@@ -161,6 +161,7 @@ async function launchHeadlessChrome(bin: string, url: string, userDataDir: strin
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-gpu',
+      ...(process.env.CI ? ['--no-sandbox'] : []),
       '--remote-debugging-port=0',
       `--user-data-dir=${userDataDir}`,
       url,
@@ -752,6 +753,173 @@ test('gstack-annotate --compare supports separate Before/After pins, regions, wi
     assert.ok(backHome.wipeVal >= 75)
     assert.equal(backHome.bPins, 2)
     assert.equal(backHome.aPins, 1)
+    assert.deepEqual(cdp.errors, [])
+  } finally {
+    if (cdp) cdp.close()
+    if (proc && !proc.killed) proc.kill('SIGKILL')
+    rmSync(workDir, { recursive: true, force: true })
+  }
+})
+
+test('gstack-annotate --compare html-compare supports dual Shadow DOM hit-testing, keyboard wipe nudging, and 360px mobile header fit', async (t) => {
+  if (!chromeBin) {
+    t.skip(`No Chrome binary found under ${homedir()} or system paths`)
+    return
+  }
+
+  const workDir = mkdtempSync(join(tmpdir(), 'gstack-html-cmp-cdp-'))
+  const profileDir = join(workDir, 'profile')
+  let proc: ChildProcess | null = null
+  let cdp: CdpClient | null = null
+
+  try {
+    const beforeHtml = join(workDir, 'before.html')
+    const afterHtml = join(workDir, 'after.html')
+    const notesHtml = join(workDir, 'notes.html')
+    const pagePath = join(workDir, 'html-compare.html')
+
+    writeFileSync(
+      beforeHtml,
+      '<style>[data-theme="dark"] .old-row{background:#222;color:#eee}.old-row{width:320px;height:180px}</style><div class="old-row" data-label="Old Row">Old</div>',
+    )
+    writeFileSync(
+      afterHtml,
+      '<style>[data-theme="dark"] .new-row{background:#111;color:#fff}.new-row{width:320px;height:180px}</style><div class="new-row" data-label="New Row">New</div>',
+    )
+    writeFileSync(notesHtml, '<style>.note-row{width:320px;height:180px}</style><div class="note-row" data-label="Note Row">Notes</div>')
+
+    const html = buildHtml(parseArgs(['--compare', `Card=${beforeHtml}`, afterHtml, '--frame', `Notes=${notesHtml}`]))
+    writeFileSync(pagePath, html, 'utf8')
+
+    const launched = await launchHeadlessChrome(chromeBin, pathToFileURL(pagePath).href, profileDir)
+    proc = launched.proc
+
+    let pageWs: string | null = null
+    for (let i = 0; i < 20; i += 1) {
+      const targets = (await fetch(`http://127.0.0.1:${launched.port}/json/list`).then((r) => r.json())) as Array<{
+        type: string
+        url: string
+        webSocketDebuggerUrl?: string
+      }>
+      const page = targets.find((tgt) => tgt.type === 'page' && tgt.url.startsWith('file://'))
+      if (page?.webSocketDebuggerUrl) {
+        pageWs = page.webSocketDebuggerUrl
+        break
+      }
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    assert.ok(pageWs, 'Expected DevTools page target')
+
+    cdp = await CdpClient.connect(pageWs)
+    await cdp.send('Runtime.enable')
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 728, height: 600, deviceScaleFactor: 1, mobile: false })
+    await new Promise((r) => setTimeout(r, 80))
+
+    // Enter Comment mode and hit-test both Before Shadow DOM and After Shadow DOM
+    await cdp.eval<void>(`document.querySelector('#comment').click()`)
+    const rect = await cdp.eval<{ left: number; top: number; width: number; height: number }>(`(() => {
+      const r = document.querySelector('#stage-surface').getBoundingClientRect();
+      return { left: r.left, top: r.top, width: r.width, height: r.height };
+    })()`)
+
+    await cdp.mouseClick(Math.round(rect.left + rect.width * 0.25), Math.round(rect.top + rect.height * 0.5))
+    const beforeTarget = await cdp.eval<{ pill: string; text: string }>(`(() => {
+      const aside = document.querySelector('aside');
+      if (aside.hidden) throw new Error('Popover did not open for before Shadow DOM click');
+      const pill = aside.querySelector('.side-pill.side-before')?.textContent || '';
+      const text = document.querySelector('#target').textContent || '';
+      const ta = aside.querySelector('textarea');
+      ta.value = 'Restore old label';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('#save').click();
+      return { pill, text };
+    })()`)
+    assert.equal(beforeTarget.pill, 'Before')
+    assert.match(beforeTarget.text, /\.old-row · Old Row/)
+
+    await cdp.mouseClick(Math.round(rect.left + rect.width * 0.75), Math.round(rect.top + rect.height * 0.5))
+    const afterTarget = await cdp.eval<{ pill: string; text: string }>(`(() => {
+      const aside = document.querySelector('aside');
+      if (aside.hidden) throw new Error('Popover did not open for after Shadow DOM click');
+      const pill = aside.querySelector('.side-pill.side-after')?.textContent || '';
+      const text = document.querySelector('#target').textContent || '';
+      const ta = aside.querySelector('textarea');
+      ta.value = 'Tighten new spacing';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('#save').click();
+      return { pill, text };
+    })()`)
+    assert.equal(afterTarget.pill, 'After')
+    assert.match(afterTarget.text, /\.new-row · New Row/)
+
+    const pinCounts = await cdp.eval<{ bPins: number; aPins: number }>(`({
+      bPins: document.querySelectorAll('#pins-before button.pin.pin-before').length,
+      aPins: document.querySelectorAll('#pins-after button.pin').length,
+    })`)
+    assert.equal(pinCounts.bPins, 1)
+    assert.equal(pinCounts.aPins, 1)
+
+    // Keyboard nudging on #wipe (ArrowRight, Shift+ArrowLeft, Home, End)
+    const kbd = await cdp.eval<{
+      afterRight: string | null
+      afterShiftLeft: string | null
+      homeVal: string | null
+      homeBeforeHidden: boolean
+      homeAfterHidden: boolean
+      endVal: string | null
+      endBeforeHidden: boolean
+      endAfterHidden: boolean
+    }>(`(() => {
+      const w = document.querySelector('#wipe');
+      w.focus();
+      w.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+      const afterRight = w.getAttribute('aria-valuenow');
+      w.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', shiftKey: true, bubbles: true }));
+      const afterShiftLeft = w.getAttribute('aria-valuenow');
+      w.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+      const homeVal = w.getAttribute('aria-valuenow');
+      const homeBeforeHidden = document.querySelector('#pins-before').hidden;
+      const homeAfterHidden = document.querySelector('#pins-after').hidden;
+      w.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+      const endVal = w.getAttribute('aria-valuenow');
+      const endBeforeHidden = document.querySelector('#pins-before').hidden;
+      const endAfterHidden = document.querySelector('#pins-after').hidden;
+      return { afterRight, afterShiftLeft, homeVal, homeBeforeHidden, homeAfterHidden, endVal, endBeforeHidden, endAfterHidden };
+    })()`)
+    assert.equal(kbd.afterRight, '55')
+    assert.equal(kbd.afterShiftLeft, '54')
+    assert.equal(kbd.homeVal, '0')
+    assert.equal(kbd.homeBeforeHidden, true)
+    assert.equal(kbd.homeAfterHidden, false)
+    assert.equal(kbd.endVal, '100')
+    assert.equal(kbd.endBeforeHidden, false)
+    assert.equal(kbd.endAfterHidden, true)
+
+    // Switch to 360px mobile width and verify header fit with all 5 controls
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 600, deviceScaleFactor: 1, mobile: true })
+    await new Promise((r) => setTimeout(r, 80))
+
+    const mobileHeader = await cdp.eval<{
+      scrollW: number
+      clientW: number
+      outOfBounds: string[]
+    }>(`(() => {
+      const hdr = document.querySelector('header');
+      const hr = hdr.getBoundingClientRect();
+      const ids = ['#frame', '#split', '#appearance', '#comment', '#copy'];
+      const outOfBounds = [];
+      for (const sel of ids) {
+        const el = document.querySelector(sel);
+        if (!el || el.hidden) continue;
+        const r = el.getBoundingClientRect();
+        if (r.left < hr.left - 0.5 || r.right > hr.right + 0.5 || r.width <= 0) {
+          outOfBounds.push(sel + ':' + Math.round(r.left) + '..' + Math.round(r.right));
+        }
+      }
+      return { scrollW: hdr.scrollWidth, clientW: hdr.clientWidth, outOfBounds };
+    })()`)
+    assert.ok(mobileHeader.scrollW <= mobileHeader.clientW, `Header overflowed on 360px: ${mobileHeader.scrollW} > ${mobileHeader.clientW}`)
+    assert.deepEqual(mobileHeader.outOfBounds, [])
     assert.deepEqual(cdp.errors, [])
   } finally {
     if (cdp) cdp.close()

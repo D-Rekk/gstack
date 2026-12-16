@@ -566,14 +566,15 @@ body{--line:var(--border,var(--_line));--blue:var(--accent,var(--_blue));--sub:v
 .window{border:1px solid var(--line);border-radius:var(--r);overflow:hidden;background:var(--background,var(--_bg))}
 header,button,label,.yt-row,.brand,nav{display:flex;align-items:center;gap:8px}
 header{height:43px;padding:0 12px;background:var(--background,var(--_bg));border-bottom:1px solid var(--line)}
-.frame-label{margin-right:auto;padding:0 4px;font-weight:500;font-size:12.5px;color:var(--foreground,var(--_fg));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+header button{flex-shrink:0;white-space:nowrap}
+.frame-label{margin-right:auto;padding:0 4px;font-weight:500;font-size:12.5px;color:var(--foreground,var(--_fg));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 button,select,textarea{font:inherit;color:inherit;background:transparent;border:0;border-radius:calc(var(--r)*.65);cursor:pointer}
 button,select{height:29px;padding:0 9px;font-weight:500;font-size:12.5px}
 button:hover,select:hover{background:var(--accent-surface,var(--_hover));color:var(--accent-surface-foreground,var(--_ink))}
 button:disabled{opacity:.45;cursor:default}
-select{appearance:none;padding-right:25px}
+select{appearance:none;padding-right:25px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 option{background:var(--card,var(--_card));color:var(--card-foreground,var(--_fg))}
-label{margin-right:auto;position:relative}
+label{margin-right:auto;position:relative;min-width:0;max-width:45%}
 label svg{position:absolute;right:6px;pointer-events:none}
 svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 kbd{font:var(--mono);border:1px solid var(--line);border-radius:4px;padding:1px 4px;color:var(--sub)}
@@ -620,11 +621,11 @@ article{--dim:color-mix(in srgb,light-dark(var(--_shade),var(--_silver)) 90%,var
 .hit-before{outline:calc(1.5px / var(--z,1)) solid var(--before);outline-offset:-1px}
 #tag,.pin,#save{background:var(--primary,var(--_blue));color:var(--primary-foreground,var(--_white))}
 .pin.pin-before,#tag.tag-before,#save.save-before{background:var(--before);color:var(--before-fg)}
-#tag{position:absolute;font:var(--mono);padding:4px 6px;border-radius:4px;pointer-events:none;z-index:5;max-width:340px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#tag{position:absolute;font:var(--mono);padding:4px 6px;border-radius:4px;pointer-events:none;z-index:5;max-width:min(340px,calc(100% - 12px));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pin{position:absolute;transform:translate(-50%,-50%) scale(calc(1 / var(--z,1)));border-radius:50%;width:23px;height:23px;padding:0;justify-content:center;box-shadow:0 0 0 2px var(--card,var(--_card));font:bold 11px var(--font-mono,var(--_mono));z-index:2}
 .box{position:absolute;border:calc(1.5px / var(--z,1)) dashed var(--blue);background:color-mix(in srgb,var(--blue) 8%,transparent);padding:0;border-radius:2px;z-index:1}
 .box.box-before{border-color:var(--before);background:color-mix(in srgb,var(--before) 10%,transparent)}
-aside,details{position:absolute;width:287px;background:var(--popover,var(--_card));color:var(--popover-foreground,var(--_fg));border:1px solid var(--line);border-radius:var(--r);padding:12px;box-shadow:0 3px 12px color-mix(in srgb,var(--foreground,var(--_fg)) 9%,transparent);z-index:6;cursor:default;user-select:text}
+aside,details{position:absolute;width:min(287px,calc(100% - 16px));background:var(--popover,var(--_card));color:var(--popover-foreground,var(--_fg));border:1px solid var(--line);border-radius:var(--r);padding:12px;box-shadow:0 3px 12px color-mix(in srgb,var(--foreground,var(--_fg)) 9%,transparent);z-index:6;cursor:default;user-select:text}
 #target{font:var(--mono);overflow-wrap:anywhere;display:flex;flex-wrap:wrap;align-items:center;gap:4px}
 .side-pill{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;border-radius:999px;font-weight:600;font-size:10.5px}
 .side-pill.side-before{background:color-mix(in srgb,var(--before) 16%,transparent);color:var(--before-text)}
@@ -632,7 +633,7 @@ aside,details{position:absolute;width:287px;background:var(--popover,var(--_card
 textarea{width:100%;height:84px;resize:none;cursor:text;border:1px solid var(--input,var(--_in));padding:8px;margin:10px 0;display:block}
 nav{justify-content:flex-end}
 #del{margin-right:auto;color:var(--destructive-foreground,var(--_err))}
-details{bottom:12px;left:12px;width:360px}
+details{bottom:12px;left:12px;width:min(360px,calc(100% - 24px))}
 summary{cursor:pointer}
 details textarea{font:var(--mono)}
 .zoom-hud{position:absolute;bottom:12px;right:12px;display:flex;align-items:center;height:28px;background:var(--popover,var(--_card));color:var(--popover-foreground,var(--_fg));border:1px solid var(--line);border-radius:calc(var(--r)*.75);z-index:2;cursor:default}
@@ -641,13 +642,15 @@ details textarea{font:var(--mono)}
 .zoom-hud svg{width:13px;height:13px}
 :focus-visible{outline:2px solid var(--ring,var(--_blue));outline-offset:1px}
 [hidden]{display:none!important}
+@media(max-width:520px){header{padding:0 8px;gap:4px}header button,header select{padding:0 7px;font-size:12px;gap:5px}header select{padding-right:22px}header kbd{display:none}#copy{min-width:0;padding:0 8px}}
+@media(max-width:430px){header .btn-text{display:none}#split,#comment{width:29px;padding:0;justify-content:center}}
 </style>
 <div class="window">
   <header>
     ${headerLeft}
-    <button id="split" aria-pressed="true"${initialCompare ? '' : ' hidden'}><svg viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="14" rx="3"/><path d="M10 3v14"/></svg>Split <kbd>S</kbd></button>
+    <button id="split" aria-pressed="true" aria-label="Toggle split compare" title="Toggle split compare (S)"${initialCompare ? '' : ' hidden'}><svg viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="14" rx="3"/><path d="M10 3v14"/></svg><span class="btn-text">Split</span> <kbd>S</kbd></button>
     <button id="appearance" aria-label="Switch to light theme" title="Switch to light theme"${initialSupportsTheme ? '' : ' hidden'}><svg viewBox="0 0 24 24"></svg></button>
-    <button id="comment" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M5 4h14q2 0 2 2v10q0 2-2 2H9l-6 4V6q0-2 2-2Z"/></svg>Comment <kbd>C</kbd></button>
+    <button id="comment" aria-pressed="false" aria-label="Toggle comment mode" title="Comment mode (C)"><svg viewBox="0 0 24 24"><path d="M5 4h14q2 0 2 2v10q0 2-2 2H9l-6 4V6q0-2 2-2Z"/></svg><span class="btn-text">Comment</span> <kbd>C</kbd></button>
     <button id="copy" disabled>Copy · 0</button>
   </header>
   <main>
@@ -1007,6 +1010,7 @@ m.onpointermove=e=>{if(pan&&e.pointerId===pan.id){tx=e.clientX-pan.x;ty=e.client
 m.onpointerup=m.onpointercancel=m.onlostpointercapture=stopPan
 document.onkeyup=e=>{if(e.code==='Space'){setSpace(false);if(mode&&pan&&!pan.middle)stopPan()}}
 window.onblur=()=>{setSpace(false);stopPan()}
+window.onresize=()=>{if(Math.abs(zoom-fitZoom)<0.001&&tx===0&&(ty===0||(isSplitActive()&&ty===10)))resetView()}
 document.onkeydown=e=>{
  if(e.key==='Escape'){if(current||start)closeEdit();else if(mode)c.click();drawer.hidden=true}
  if(e.target.tagName==='TEXTAREA'){if(e.target===t&&e.key==='Enter'&&(e.metaKey||e.ctrlKey))saveBtn.click();return}

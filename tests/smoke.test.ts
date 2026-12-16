@@ -171,7 +171,7 @@ test('gstack-annotate handles 1-frame PNG without select, 2-frame paired dark|li
 
 test('gstack-annotate --compare supports demo, images, pairs, html, custom labels, and validation', () => {
   const demoCmp = buildHtml(parseArgs(['--demo', '--compare']))
-  assert.match(demoCmp, /<button id="split" aria-pressed="true">/)
+  assert.match(demoCmp, /<button id="split" aria-pressed="true"/)
   assert.match(demoCmp, /id="wipe" role="slider"/)
   assert.match(demoCmp, /id="pins-before"/)
   assert.match(demoCmp, /id="pins-after"/)
@@ -202,7 +202,7 @@ test('gstack-annotate --compare supports demo, images, pairs, html, custom label
     assert.match(imgCmp, /<span class="frame-label">Popup<\/span>/)
     assert.equal(/<select\b/.test(imgCmp), false)
     assert.match(imgCmp, /id="appearance"[^>]*hidden/)
-    assert.match(imgCmp, /<button id="split" aria-pressed="true">/)
+    assert.match(imgCmp, /<button id="split" aria-pressed="true"/)
     assert.match(imgCmp, /"beforeLabel":"main","afterLabel":"PR #9"/)
 
     const pairCmp = buildHtml(
