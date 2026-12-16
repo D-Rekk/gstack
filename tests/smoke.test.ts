@@ -169,6 +169,64 @@ test('gstack-annotate handles 1-frame PNG without select, 2-frame paired dark|li
   }
 })
 
+test('gstack-annotate --compare supports demo, images, pairs, html, custom labels, and validation', () => {
+  const demoCmp = buildHtml(parseArgs(['--demo', '--compare']))
+  assert.match(demoCmp, /<button id="split" aria-pressed="true">/)
+  assert.match(demoCmp, /id="wipe" role="slider"/)
+  assert.match(demoCmp, /id="pins-before"/)
+  assert.match(demoCmp, /id="pins-after"/)
+  assert.match(demoCmp, /Before · main/)
+  assert.match(demoCmp, /After · HEAD/)
+  assert.equal(/\b\d+(?:\.\d+)?[sld]?v(?:h|b|max)\b/i.test(demoCmp), false)
+  assert.equal((demoCmp.match(/<\/script>/gi) || []).length, 1)
+
+  const dir = mkdtempSync(join(tmpdir(), 'gstack-cmp-'))
+  try {
+    const beforePng = join(dir, 'before.png')
+    const afterPng = join(dir, 'after.png')
+    const beforeDark = join(dir, 'before-dark.png')
+    const beforeLight = join(dir, 'before-light.png')
+    const afterDark = join(dir, 'after-dark.png')
+    const afterLight = join(dir, 'after-light.png')
+    const beforeHtml = join(dir, 'before.html')
+    const afterHtml = join(dir, 'after.html')
+    for (const p of [beforePng, afterPng, beforeDark, beforeLight, afterDark, afterLight]) {
+      writeFileSync(p, TINY_PNG)
+    }
+    writeFileSync(beforeHtml, '<style>body{min-height:100vh}</style><div data-label="Old">Old</div>')
+    writeFileSync(afterHtml, '<style>[data-theme="dark"]{color:#fff}</style><div data-label="New">New</div>')
+
+    const imgCmp = buildHtml(
+      parseArgs(['--compare', `Popup=${beforePng}`, afterPng, '--before-label', 'main', '--after-label', 'PR #9']),
+    )
+    assert.match(imgCmp, /<span class="frame-label">Popup<\/span>/)
+    assert.equal(/<select\b/.test(imgCmp), false)
+    assert.match(imgCmp, /id="appearance"[^>]*hidden/)
+    assert.match(imgCmp, /<button id="split" aria-pressed="true">/)
+    assert.match(imgCmp, /"beforeLabel":"main","afterLabel":"PR #9"/)
+
+    const pairCmp = buildHtml(
+      parseArgs(['--inline', '--compare', `Diff=${beforeDark}|${beforeLight}`, `${afterDark}|${afterLight}`]),
+    )
+    assert.match(pairCmp, /<button id="appearance"[^>]*title="Switch to light theme">/)
+    assert.match(pairCmp, /data-side="before"/)
+    assert.match(pairCmp, /data-side="after"/)
+    assert.match(pairCmp, /data:image\/png;base64,/)
+
+    const htmlCmp = buildHtml(parseArgs(['--compare', `View=${beforeHtml}`, afterHtml]))
+    assert.equal(/\b\d+(?:\.\d+)?[sld]?v(?:h|b|max)\b/i.test(htmlCmp), false)
+    assert.match(htmlCmp, /class="frame-html-tpl" data-frame-id="0" data-side="after"/)
+    assert.match(htmlCmp, /class="frame-html-tpl" data-frame-id="0" data-side="before"/)
+
+    assert.throws(() => parseArgs(['--compare']), /--compare requires <before> <after>/)
+    assert.throws(() => parseArgs(['--compare', beforePng]), /Missing second path for --compare/)
+    assert.throws(() => parseArgs(['--compare', beforePng, afterHtml]), /Incompatible --compare inputs/)
+    assert.throws(() => parseArgs(['--compare', beforePng, `${afterDark}|${afterLight}`]), /Incompatible --compare inputs/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('gstack-digest detects structured ERROR / exit_code and avoids clean-delegate false positives', () => {
   assert.equal(
     detectToolError({ type: 'GENERIC', status: 'ERROR', error: 'The page uses a viewport height unit (100vh).' }),

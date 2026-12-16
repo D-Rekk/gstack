@@ -34,5 +34,5 @@ Dispatch a **fresh** `delegate_task` to **`roles.visualCritic`** (`isolation: "s
 ## 5. Present Visual Feedback Surface
 
 - **Doop active & freshly updated:** Point the user to the updated Doop frame for comments (do not duplicate annotation chrome inside Doop).
-- **No Doop or Doop frame is stale:** Run `gstack-annotate` on the captured PNG/HTML frames (paired `"Label=/abs/dark.png|/abs/light.png"` for theme toggle, multiple `--frame` flags for viewports/pages) -> verify with `html_preview` -> present with `html_render`.
+- **No Doop or Doop frame is stale:** Run `gstack-annotate` on the captured PNG/HTML frames (paired `"Label=/abs/dark.png|/abs/light.png"` for theme toggle, multiple `--frame` flags for viewports/pages, or `--compare <before> <after>` with `--before-label`/`--after-label` for Before/After wipe diffs with per-side annotations) -> verify with `html_preview` -> present with `html_render`.
 - **Code check:** Run `gstack-review` before shipping.

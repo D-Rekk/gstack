@@ -33,7 +33,7 @@ Lean, zero-dependency cross-model orchestration plugin for **T3 Code** built aro
 
 ## Zero-Dependency Tools
 
-- **`gstack-annotate`** (`bin/gstack-annotate.ts`): Wraps 1+ local screenshots (PNG/JPG/WebP) or HTML mockups into a minimal T3C-token pan/zoom click-to-comment HTML page with natural `1×` Markdown feedback export.
+- **`gstack-annotate`** (`bin/gstack-annotate.ts`): Wraps 1+ local screenshots (PNG/JPG/WebP), HTML mockups, or `--compare <before> <after>` pairs (`--before-label` / `--after-label`) into a minimal T3C-token pan/zoom click-to-comment HTML page with separate per-side annotations and natural `1×` Markdown feedback export.
 - **`gstack-digest`** (`bin/gstack-digest.ts`): Computes zero-LLM counts (steps, compactions, tool errors, delegate/retry counts, tokens, friction triggers) over T3 Code `transcript.jsonl` logs.
 
 ## Install
